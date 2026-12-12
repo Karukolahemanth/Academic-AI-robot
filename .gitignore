@@ -9,6 +9,9 @@ Environment Variables and Secrets (CRUCIAL)
 This prevents your DB credentials and JWT secret key from being committed.
 .env
 /backend/.env
+/raspberry_pi_kiosk/.env
+/raspberry_pi_kiosk/chroma_db/
+/raspberry_pi_kiosk/venv/
 
 Logs and temp files
 npm-debug.log

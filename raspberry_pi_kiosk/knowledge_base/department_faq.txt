@@ -1,0 +1,21 @@
+ANITS CSM Department - Kiosk Knowledge Base
+
+1. Department Overview
+The Department of Computer Science & Engineering (AI & ML / CSM) at ANITS handles undergraduate B.Tech academics, proctoring, laboratory sessions, and student mentoring.
+
+2. Office Routing Guide (When HOD Intervention Is Not Required)
+- Fee payment, receipts, and scholarship inquiries: Visit the Accounts & Finance Office (Admin Block, Ground Floor).
+- Bonafide certificates, transfer certificates, and ID cards: Visit the Academic & Examination Cell (Admin Block, Room 104).
+- Attendance shortages, internal marks, or personal mentoring: Contact your assigned Faculty Proctor first via the Proctor Office.
+- Lab equipment, software access, or timetable issues: Contact the Lab In-Charge in the CSM Lab Block.
+- Leave letters (up to 3 days): Submit directly to your Class Proctor. Leave longer than 3 days requires HOD approval.
+
+3. When to Meet the HOD
+- Industrial visit / internship NOC approvals
+- Parent-HOD escalation meetings
+- Research / project funding or event permissions
+- Official external visitor / industry collaboration meetings
+
+4. Attendance & Academic Policy
+- Minimum required attendance is 75% per semester.
+- SGPA and CGPA are tracked semester-wise; students with SGPA below 6.0 are flagged for additional proctor mentoring.
