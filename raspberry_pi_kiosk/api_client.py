@@ -55,3 +55,50 @@ class KioskAPIClient:
             return {"ok": False, "error": data.get("detail", f"HTTP {resp.status_code}")}
         except requests.RequestException as exc:
             return {"ok": False, "error": f"Connection error: {exc}"}
+
+    def request_parent_otp(
+        self, roll_number: str, parent_phone: str, visitor_role: str = "Parent"
+    ) -> Dict[str, Any]:
+        """Request a 6-digit OTP to be sent to the registered parent or student phone."""
+        try:
+            resp = requests.post(
+                f"{self.base_url}/api/bot/request-otp",
+                json={
+                    "roll_number": roll_number,
+                    "parent_phone": parent_phone,
+                    "visitor_role": visitor_role,
+                },
+                timeout=self.timeout,
+            )
+            data = resp.json()
+            if resp.status_code == 200:
+                return {"ok": True, "data": data}
+            return {"ok": False, "error": data.get("detail", f"HTTP {resp.status_code}")}
+        except requests.RequestException as exc:
+            return {"ok": False, "error": f"Connection error: {exc}"}
+
+    def verify_parent_otp(
+        self,
+        roll_number: str,
+        parent_phone: str,
+        otp: str,
+        visitor_role: str = "Parent",
+    ) -> Dict[str, Any]:
+        """Verify parent/student OTP and retrieve student marks and attendance."""
+        try:
+            resp = requests.post(
+                f"{self.base_url}/api/bot/verify-otp",
+                json={
+                    "roll_number": roll_number,
+                    "parent_phone": parent_phone,
+                    "otp": otp,
+                    "visitor_role": visitor_role,
+                },
+                timeout=self.timeout,
+            )
+            data = resp.json()
+            if resp.status_code == 200:
+                return {"ok": True, "data": data}
+            return {"ok": False, "error": data.get("detail", f"HTTP {resp.status_code}")}
+        except requests.RequestException as exc:
+            return {"ok": False, "error": f"Connection error: {exc}"}

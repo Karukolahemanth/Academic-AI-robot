@@ -1,5 +1,6 @@
 import os
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -8,17 +9,27 @@ import customtkinter as ctk
 from api_client import KioskAPIClient
 from rag_engine import AcademicRAGEngine
 from voice_engine import VoiceEngine
+from ui.theme import BG_DARK
+from ui.home_screen import HomeScreen
+from ui.ai_screen import AIAssistantScreen
+from ui.checkin_screen import VisitorCheckInScreen
+from ui.hod_screen import HODAvailabilityScreen
+from ui.dept_screen import DepartmentInfoScreen
 
-# Load .env from raspberry_pi_kiosk folder
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
 
+IDLE_TIMEOUT_SECONDS = int(os.getenv("KIOSK_IDLE_TIMEOUT", "90"))
+
 
 class AcademicKioskApp(ctk.CTk):
-    """Touchscreen Kiosk UI for Raspberry Pi 4 (AcademicFlow-AI)."""
+    """
+    Main Smart Campus Kiosk orchestrator for Raspberry Pi 4 (1024x600).
+    Manages screen navigation, live HOD status polling, and idle timeout.
+    """
 
     def __init__(self):
         super().__init__()
@@ -28,362 +39,148 @@ class AcademicKioskApp(ctk.CTk):
         self.rag = AcademicRAGEngine(
             kb_dir=str(BASE_DIR / "knowledge_base"),
             persist_dir=str(BASE_DIR / "chroma_db"),
+            api_client=self.api,
         )
         self.voice = VoiceEngine()
-        self.hod_status = {
+
+        self._status_ok = False
+        self._hod_status = {
             "is_available": False,
-            "status_message": "Checking HOD status...",
+            "status_message": "Connecting to server...",
             "estimated_return_time": None,
         }
+        self._history = []
+        self._current_screen = "home"
+        self._last_activity = time.monotonic()
 
-        self.title(f"AcademicFlow-AI Kiosk — {self.dept_name}")
+        self.title(f"AcademicFlow AI – Smart Campus Kiosk ({self.dept_name})")
         self.geometry("1024x600")
         self.minsize(800, 480)
+        self.configure(fg_color=BG_DARK)
+
         if os.getenv("KIOSK_FULLSCREEN", "false").lower() == "true":
             self.attributes("-fullscreen", True)
+        self.bind("<Escape>", lambda _: self.attributes("-fullscreen", False))
+
+        # Track user activity globally for idle timeout
+        self.bind_all("<Button-1>", lambda _: self.record_activity())
+        self.bind_all("<Key>", lambda _: self.record_activity())
+
+        # Build screens
+        self.screens = {
+            "home": HomeScreen(
+                self,
+                dept_name=self.dept_name,
+                on_navigate=self.navigate_to,
+                on_voice_start=self._start_voice_from_home,
+            ),
+            "ai": AIAssistantScreen(
+                self,
+                rag=self.rag,
+                voice=self.voice,
+                on_home=self.go_home,
+                on_back=self.go_back,
+                on_activity=self.record_activity,
+            ),
+            "checkin": VisitorCheckInScreen(
+                self,
+                api=self.api,
+                voice=self.voice,
+                on_home=self.go_home,
+                on_back=self.go_back,
+                on_activity=self.record_activity,
+            ),
+            "hod": HODAvailabilityScreen(
+                self,
+                dept_name=self.dept_name,
+                on_refresh=self.refresh_hod_now,
+                on_home=self.go_home,
+                on_back=self.go_back,
+            ),
+            "dept": DepartmentInfoScreen(
+                self,
+                on_home=self.go_home,
+                on_back=self.go_back,
+                on_activity=self.record_activity,
+            ),
+        }
+
+        self.navigate_to("home", push_history=False)
+        self._poll_hod_status()
+        self._tick_clock()
+        self._check_idle_timeout()
+
+    # ── Navigation ────────────────────────────────────────────────────────────
+    def navigate_to(self, name: str, push_history: bool = True):
+        self.record_activity()
+        if push_history and self._current_screen != name:
+            self._history.append(self._current_screen)
+
+        for key, frame in self.screens.items():
+            if key == name:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+
+        self._current_screen = name
+        self._broadcast_status()
+
+    def go_home(self):
+        self._history.clear()
+        self.navigate_to("home", push_history=False)
+
+    def go_back(self):
+        if self._history:
+            prev = self._history.pop()
+            self.navigate_to(prev, push_history=False)
         else:
-            self.lift()
-            self.attributes("-topmost", True)
-            self.after(400, lambda: self.attributes("-topmost", False))
+            self.go_home()
 
-        self._build_header()
-        self._build_tabs()
-        self._refresh_hod_status()
-        self._update_clock()
+    def _start_voice_from_home(self):
+        self.navigate_to("ai")
+        self.after(200, self.screens["ai"].start_listening)
 
-    # ── Header / Live HOD Status Banner ───────────────────────────────────────
-    def _build_header(self):
-        header = ctk.CTkFrame(self, corner_radius=12, fg_color="#111827")
-        header.pack(fill="x", padx=14, pady=(12, 8))
+    # ── Idle Timeout ──────────────────────────────────────────────────────────
+    def record_activity(self):
+        self._last_activity = time.monotonic()
 
-        left = ctk.CTkFrame(header, fg_color="transparent")
-        left.pack(side="left", padx=16, pady=10)
+    def _check_idle_timeout(self):
+        if self._current_screen != "home":
+            elapsed = time.monotonic() - self._last_activity
+            if elapsed >= IDLE_TIMEOUT_SECONDS:
+                # Clear sensitive student/visitor data and return home
+                self.screens["ai"].new_conversation()
+                self.screens["checkin"].reset_wizard()
+                self.go_home()
+        self.after(5000, self._check_idle_timeout)
 
-        ctk.CTkLabel(
-            left,
-            text="🤖 AcademicFlow-AI Kiosk",
-            font=ctk.CTkFont(size=22, weight="bold"),
-        ).pack(anchor="w")
+    # ── Live HOD Status & Clock ───────────────────────────────────────────────
+    def refresh_hod_now(self):
+        self.record_activity()
+        threading.Thread(target=self._fetch_hod_worker, daemon=True).start()
 
-        self.clock_label = ctk.CTkLabel(
-            left,
-            text=self.dept_name,
-            font=ctk.CTkFont(size=13),
-            text_color="#9CA3AF",
-        )
-        self.clock_label.pack(anchor="w")
+    def _poll_hod_status(self):
+        threading.Thread(target=self._fetch_hod_worker, daemon=True).start()
+        self.after(10000, self._poll_hod_status)
 
-        right = ctk.CTkFrame(header, corner_radius=10, fg_color="#1F2937")
-        right.pack(side="right", padx=16, pady=10)
-
-        self.status_badge = ctk.CTkLabel(
-            right,
-            text="● CHECKING...",
-            font=ctk.CTkFont(size=15, weight="bold"),
-            text_color="#FBBF24",
-            padx=14,
-            pady=4,
-        )
-        self.status_badge.pack(anchor="e")
-
-        self.status_msg_label = ctk.CTkLabel(
-            right,
-            text="Connecting to backend...",
-            font=ctk.CTkFont(size=12),
-            text_color="#D1D5DB",
-            padx=14,
-        )
-        self.status_msg_label.pack(anchor="e", pady=(0, 6))
-
-    # ── Main Tabs ─────────────────────────────────────────────────────────────
-    def _build_tabs(self):
-        self.tabs = ctk.CTkTabview(self, corner_radius=12)
-        self.tabs.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-
-        self.tab_ai = self.tabs.add("🎙️ AI Assistant")
-        self.tab_checkin = self.tabs.add("📝 Visitor Check-In")
-
-        self._build_ai_tab()
-        self._build_checkin_tab()
-
-    # ── Tab 1: AI Voice & RAG Assistant ───────────────────────────────────────
-    def _build_ai_tab(self):
-        # Quick FAQ buttons
-        faq_bar = ctk.CTkFrame(self.tab_ai, fg_color="transparent")
-        faq_bar.pack(fill="x", padx=10, pady=(4, 6))
-
-        faqs = [
-            "Is HOD available?",
-            "Where to pay fees?",
-            "Bonafide certificate?",
-            "Attendance policy?",
-        ]
-        for q in faqs:
-            ctk.CTkButton(
-                faq_bar,
-                text=q,
-                height=34,
-                corner_radius=16,
-                fg_color="#1E293B",
-                hover_color="#334155",
-                command=lambda text=q: self._handle_ai_query(text),
-            ).pack(side="left", padx=4)
-
-        # Chat history box
-        self.chat_box = ctk.CTkTextbox(
-            self.tab_ai, font=ctk.CTkFont(size=14), wrap="word", state="disabled"
-        )
-        self.chat_box.pack(fill="both", expand=True, padx=10, pady=6)
-        self._append_chat(
-            "Assistant",
-            "Welcome to the CSM Department! Ask me any academic query by voice or text, or switch to 'Visitor Check-In' to meet the HOD.",
-        )
-
-        # Input bar
-        input_bar = ctk.CTkFrame(self.tab_ai, fg_color="transparent")
-        input_bar.pack(fill="x", padx=10, pady=(4, 8))
-
-        self.ai_entry = ctk.CTkEntry(
-            input_bar,
-            placeholder_text="Ask a question (e.g., Where do I get a bonafide certificate?)",
-            height=44,
-            font=ctk.CTkFont(size=14),
-        )
-        self.ai_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        self.ai_entry.bind("<Return>", lambda _: self._on_send_text())
-
-        self.speak_btn = ctk.CTkButton(
-            input_bar,
-            text="🎤 Speak",
-            width=110,
-            height=44,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            fg_color="#059669",
-            hover_color="#047857",
-            command=self._on_voice_click,
-        )
-        self.speak_btn.pack(side="left", padx=(0, 8))
-
-        ctk.CTkButton(
-            input_bar,
-            text="Send",
-            width=95,
-            height=44,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            command=self._on_send_text,
-        ).pack(side="left")
-
-    def _append_chat(self, sender: str, message: str):
-        self.chat_box.configure(state="normal")
-        self.chat_box.insert("end", f"{sender}: {message}\n\n")
-        self.chat_box.see("end")
-        self.chat_box.configure(state="disabled")
-
-    def _on_send_text(self):
-        query = self.ai_entry.get().strip()
-        if not query:
-            return
-        self.ai_entry.delete(0, "end")
-        self._handle_ai_query(query)
-
-    def _handle_ai_query(self, query: str):
-        self._append_chat("Visitor", query)
-
-        def _worker():
-            answer = self.rag.ask(query, self.hod_status)
-            self.after(0, lambda: self._on_ai_response(answer))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_ai_response(self, answer: str):
-        self._append_chat("Assistant", answer)
-        self.voice.speak(answer)
-
-    def _on_voice_click(self):
-        self.speak_btn.configure(state="disabled", text="Listening...")
-
-        def _on_transcribed(text, err):
-            def _ui():
-                self.speak_btn.configure(state="normal", text="🎤 Speak")
-                if err:
-                    self._append_chat("System", err)
-                elif text:
-                    self._handle_ai_query(text)
-
-            self.after(0, _ui)
-
-        self.voice.listen_once(_on_transcribed)
-
-    # ── Tab 2: Visitor Check-In Form ──────────────────────────────────────────
-    def _build_checkin_tab(self):
-        container = ctk.CTkScrollableFrame(self.tab_checkin, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=24, pady=8)
-
-        ctk.CTkLabel(
-            container,
-            text="Register Your Visit to the HOD Office",
-            font=ctk.CTkFont(size=18, weight="bold"),
-        ).pack(anchor="w", pady=(0, 10))
-
-        # Role selector
-        ctk.CTkLabel(container, text="Visitor Role *", font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w")
-        self.role_var = ctk.StringVar(value="Parent")
-        self.role_seg = ctk.CTkSegmentedButton(
-            container,
-            values=["Parent", "Student", "Faculty", "Guest"],
-            variable=self.role_var,
-            height=40,
-            font=ctk.CTkFont(size=14, weight="bold"),
-            command=self._on_role_change,
-        )
-        self.role_seg.pack(fill="x", pady=(4, 10))
-
-        # Name & Contact
-        row1 = ctk.CTkFrame(container, fg_color="transparent")
-        row1.pack(fill="x", pady=4)
-
-        col1 = ctk.CTkFrame(row1, fg_color="transparent")
-        col1.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        ctk.CTkLabel(col1, text="Full Name *", font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w")
-        self.name_entry = ctk.CTkEntry(col1, height=40, placeholder_text="Enter your full name")
-        self.name_entry.pack(fill="x", pady=4)
-
-        col2 = ctk.CTkFrame(row1, fg_color="transparent")
-        col2.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        ctk.CTkLabel(col2, text="Contact Number *", font=ctk.CTkFont(size=13, weight="bold")).pack(anchor="w")
-        self.contact_entry = ctk.CTkEntry(col2, height=40, placeholder_text="e.g. 9876543210")
-        self.contact_entry.pack(fill="x", pady=4)
-
-        # Student Roll Number (shown for Parent / Student)
-        self.roll_frame = ctk.CTkFrame(container, fg_color="transparent")
-        self.roll_frame.pack(fill="x", pady=4)
-        ctk.CTkLabel(
-            self.roll_frame,
-            text="Student Roll Number * (Required for Parent / Student)",
-            font=ctk.CTkFont(size=13, weight="bold"),
-        ).pack(anchor="w")
-        self.roll_entry = ctk.CTkEntry(
-            self.roll_frame, height=40, placeholder_text="e.g. A22126551001"
-        )
-        self.roll_entry.pack(fill="x", pady=4)
-
-        # Purpose
-        self.purpose_label = ctk.CTkLabel(container, text="Purpose of Visit *", font=ctk.CTkFont(size=13, weight="bold"))
-        self.purpose_label.pack(anchor="w", pady=(4, 0))
-        self.purpose_entry = ctk.CTkEntry(
-            container, height=40, placeholder_text="Briefly describe why you want to meet the HOD"
-        )
-        self.purpose_entry.pack(fill="x", pady=4)
-
-        # Submit + Feedback
-        self.submit_btn = ctk.CTkButton(
-            container,
-            text="✅ Submit Check-In",
-            height=46,
-            font=ctk.CTkFont(size=15, weight="bold"),
-            command=self._submit_checkin,
-        )
-        self.submit_btn.pack(fill="x", pady=(12, 8))
-
-        self.checkin_feedback = ctk.CTkLabel(
-            container, text="", font=ctk.CTkFont(size=14, weight="bold"), wraplength=720
-        )
-        self.checkin_feedback.pack(anchor="w", pady=4)
-
-    def _on_role_change(self, role: str):
-        if role in ("Parent", "Student"):
-            self.roll_frame.pack(fill="x", pady=4, before=self.purpose_label)
-        else:
-            self.roll_frame.pack_forget()
-
-    def _submit_checkin(self):
-        role = self.role_var.get()
-        name = self.name_entry.get().strip()
-        contact = self.contact_entry.get().strip()
-        roll = self.roll_entry.get().strip()
-        purpose = self.purpose_entry.get().strip()
-
-        if not name or not contact or not purpose:
-            self.checkin_feedback.configure(
-                text="Please fill in Name, Contact, and Purpose.", text_color="#F87171"
-            )
-            return
-
-        if role in ("Parent", "Student") and not roll:
-            self.checkin_feedback.configure(
-                text="Student Roll Number is required for Parents and Students.",
-                text_color="#F87171",
-            )
-            return
-
-        self.submit_btn.configure(state="disabled", text="Submitting...")
-
-        def _worker():
-            res = self.api.log_visit(
-                role=role,
-                name=name,
-                contact=contact,
-                purpose=purpose,
-                student_id=roll if role in ("Parent", "Student") else None,
-            )
-            self.after(0, lambda: self._on_checkin_done(res, name))
-
-        threading.Thread(target=_worker, daemon=True).start()
-
-    def _on_checkin_done(self, res: dict, visitor_name: str):
-        self.submit_btn.configure(state="normal", text="✅ Submit Check-In")
-        if res.get("ok"):
-            data = res["data"]
-            visit_id = data.get("visit_id")
-            avail = "available now" if data.get("hod_available") else "currently unavailable"
-            msg = (
-                f"Check-in confirmed! Ticket #{visit_id}. "
-                f"HOD is {avail} ({data.get('status_message', '')})."
-            )
-            self.checkin_feedback.configure(text=msg, text_color="#34D399")
-            self.voice.speak(f"Thank you {visitor_name}. Your visit has been logged as ticket number {visit_id}.")
-            self.name_entry.delete(0, "end")
-            self.contact_entry.delete(0, "end")
-            self.roll_entry.delete(0, "end")
-            self.purpose_entry.delete(0, "end")
-        else:
-            self.checkin_feedback.configure(
-                text=f"Error: {res.get('error', 'Failed to log visit')}",
-                text_color="#F87171",
-            )
-
-    # ── Background Polling & Clock ────────────────────────────────────────────
-    def _refresh_hod_status(self):
-        def _worker():
-            res = self.api.get_hod_status()
-            self.after(0, lambda: self._apply_hod_status(res))
-
-        threading.Thread(target=_worker, daemon=True).start()
-        self.after(10000, self._refresh_hod_status)
+    def _fetch_hod_worker(self):
+        res = self.api.get_hod_status()
+        self.after(0, lambda: self._apply_hod_status(res))
 
     def _apply_hod_status(self, res: dict):
-        data = res.get("data", {})
-        self.hod_status = data
-        if not res.get("ok"):
-            self.status_badge.configure(text="● OFFLINE", text_color="#F87171")
-            self.status_msg_label.configure(text="Cannot reach AcademicFlow-AI server")
-            return
+        self._status_ok = bool(res.get("ok"))
+        self._hod_status = res.get("data", {})
+        self._broadcast_status()
 
-        if data.get("is_available"):
-            self.status_badge.configure(text="● HOD AVAILABLE", text_color="#34D399")
-        else:
-            self.status_badge.configure(text="● HOD UNAVAILABLE", text_color="#F87171")
+    def _tick_clock(self):
+        self._broadcast_status()
+        self.after(15000, self._tick_clock)
 
-        msg = data.get("status_message") or "No status message"
-        ret = data.get("estimated_return_time")
-        if ret and not data.get("is_available"):
-            msg = f"{msg} (Est. return: {ret})"
-        self.status_msg_label.configure(text=msg)
-
-    def _update_clock(self):
-        now = datetime.now().strftime("%d %b %Y  |  %I:%M %p")
-        self.clock_label.configure(text=f"{self.dept_name}   •   {now}")
-        self.after(15000, self._update_clock)
+    def _broadcast_status(self):
+        clock_text = datetime.now().strftime("%d %b %Y  |  %I:%M %p")
+        screen = self.screens.get(self._current_screen)
+        if screen and hasattr(screen, "update_status"):
+            screen.update_status(self._status_ok, self._hod_status, clock_text)
 
 
 if __name__ == "__main__":

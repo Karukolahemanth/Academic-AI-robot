@@ -13,10 +13,11 @@ except ImportError:
 
 
 class VoiceEngine:
-    """Handles Google Speech Recognition (STT) and offline TTS on Raspberry Pi / Desktop."""
+    """Handles Google Speech Recognition (STT) and non-overlapping offline TTS."""
 
     def __init__(self):
         self._tts_lock = threading.Lock()
+        self._is_speaking = False
         self._engine = None
         if pyttsx3 is not None:
             try:
@@ -25,18 +26,46 @@ class VoiceEngine:
             except Exception:
                 self._engine = None
 
-    def speak(self, text: str) -> None:
-        """Speak text asynchronously so the Tkinter UI stays responsive."""
+    @property
+    def is_speaking(self) -> bool:
+        return self._is_speaking
+
+    def stop_speaking(self) -> None:
+        """Stop any ongoing TTS playback safely."""
+        if self._engine is not None and self._is_speaking:
+            try:
+                self._engine.stop()
+            except Exception:
+                pass
+        self._is_speaking = False
+
+    def speak(
+        self, text: str, on_done: Optional[Callable[[], None]] = None
+    ) -> None:
+        """
+        Speak text asynchronously without overlapping previous speech.
+        Invokes optional on_done() callback when playback finishes.
+        """
         if not text or self._engine is None:
+            if on_done:
+                on_done()
             return
+
+        # Prevent overlapping speech responses
+        self.stop_speaking()
 
         def _run():
             with self._tts_lock:
+                self._is_speaking = True
                 try:
                     self._engine.say(text)
                     self._engine.runAndWait()
                 except Exception:
                     pass
+                finally:
+                    self._is_speaking = False
+            if on_done:
+                on_done()
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -50,6 +79,9 @@ class VoiceEngine:
         if sr is None:
             on_result(None, "SpeechRecognition package is not installed.")
             return
+
+        # Stop TTS before opening microphone so assistant doesn't hear itself
+        self.stop_speaking()
 
         def _worker():
             recognizer = sr.Recognizer()
@@ -66,7 +98,7 @@ class VoiceEngine:
             except sr.UnknownValueError:
                 on_result(None, "Could not understand audio. Please speak clearly.")
             except sr.RequestError as exc:
-                on_result(None, f"Google Speech service error: {exc}")
+                on_result(None, f"Speech recognition service unavailable: {exc}")
             except Exception as exc:
                 on_result(None, f"Microphone error: {exc}")
 
