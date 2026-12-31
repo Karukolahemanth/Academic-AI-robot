@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { useAuth } from "../App";
+import { useAuth } from "../authContext";
 import { User, Mail, Shield, Calendar, Users, Loader } from "lucide-react";
 
 const ProctorProfile = () => {
@@ -11,12 +11,12 @@ const ProctorProfile = () => {
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const res = await axios.get("http://localhost:5000/api/proctor/profile", {
+        const res = await axios.get("/api/proctor/profile", {
           headers: { Authorization: `Bearer ${token}` },
         });
         setProfile(res.data);
       } catch (err) {
-        console.error("Error fetching profile:", err);
+        console.error("Error fetching profile:", err.message);
       } finally {
         setLoading(false);
       }

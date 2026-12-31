@@ -1,8 +1,14 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Text, Float, Enum, Date, Numeric, ForeignKey
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from database import Base
+
+
+def _utc_now():
+    # Existing MySQL DATETIME columns store naive UTC.
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -11,9 +17,9 @@ class User(Base):
     password_hash = Column(String(255), nullable=False)
     role          = Column(String(10), nullable=False)   # HOD | Proctor
     name          = Column(String(100), nullable=False)
-    created_at    = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
-    createdAt     = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
-    updatedAt     = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now(), onupdate=datetime.utcnow)
+    created_at    = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
+    createdAt     = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
+    updatedAt     = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now(), onupdate=_utc_now)
 
     hod_availability = relationship("HODAvailability", back_populates="hod", uselist=False)
     hod_info         = relationship("HODInfo",         back_populates="hod", uselist=False)
@@ -27,9 +33,9 @@ class HODAvailability(Base):
     is_available          = Column(Boolean, nullable=False, default=False)
     status_message        = Column(String(255))
     estimated_return_time = Column(DateTime)
-    last_updated          = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now(), onupdate=func.now())
-    createdAt             = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
-    updatedAt             = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now(), onupdate=datetime.utcnow)
+    last_updated          = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now(), onupdate=func.now())
+    createdAt             = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
+    updatedAt             = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now(), onupdate=_utc_now)
 
     hod = relationship("User", back_populates="hod_availability")
 
@@ -57,8 +63,8 @@ class StudentCore(Base):
     section             = Column(String(5))
     joining_year        = Column(String(10))
     completion_year     = Column(String(10))
-    createdAt           = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
-    updatedAt           = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now(), onupdate=datetime.utcnow)
+    createdAt           = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
+    updatedAt           = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now(), onupdate=_utc_now)
 
     proctor            = relationship("User",                   foreign_keys=[assigned_proctor_id], back_populates="students")
     personal_info      = relationship("StudentPersonalInfo",    back_populates="student", uselist=False)
@@ -167,7 +173,7 @@ class StudentExtracurricular(Base):
 class VisitLog(Base):
     __tablename__ = "visit_logs_history"
     visit_id           = Column(Integer, primary_key=True, autoincrement=True)
-    check_in_time      = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
+    check_in_time      = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
     visitor_name       = Column(String(100), nullable=False)
     visitor_role       = Column(String(20), nullable=False)
     related_student_id = Column(Integer, ForeignKey("students_core.student_id"), nullable=True)
@@ -179,8 +185,8 @@ class VisitLog(Base):
     scheduled_time     = Column(DateTime)
     action_taken       = Column(Enum("Pending", "Scheduled", "Cancelled", "Completed"), nullable=False, default="Pending")
     alert_sent         = Column(Boolean, nullable=False, default=False)
-    createdAt          = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
-    updatedAt          = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now(), onupdate=datetime.utcnow)
+    createdAt          = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
+    updatedAt          = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now(), onupdate=_utc_now)
 
     student = relationship("StudentCore", foreign_keys=[related_student_id])
 
@@ -193,7 +199,7 @@ class ToDoTask(Base):
     priority     = Column(String(10), nullable=False, default="medium")
     is_completed = Column(Boolean, nullable=False, default=False)
     due_date     = Column(Date)
-    createdAt    = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now())
-    updatedAt    = Column(DateTime, nullable=False, default=datetime.utcnow, server_default=func.now(), onupdate=datetime.utcnow)
+    createdAt    = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now())
+    updatedAt    = Column(DateTime, nullable=False, default=_utc_now, server_default=func.now(), onupdate=_utc_now)
 
     user = relationship("User", back_populates="todo_tasks")

@@ -12,12 +12,29 @@ except ImportError:
     pyttsx3 = None
 
 
+class _CaptureCancelled(Exception):
+    pass
+
+
+class _CancellableStream:
+    """Stop capture at the next audio buffer, including during noise calibration."""
+    def __init__(self, stream, cancelled):
+        self.stream, self.cancelled = stream, cancelled
+
+    def read(self, *args, **kwargs):
+        if self.cancelled.is_set():
+            raise _CaptureCancelled()
+        return self.stream.read(*args, **kwargs)
+
+
 class VoiceEngine:
-    """Handles Google Speech Recognition (STT) and non-overlapping offline TTS."""
+    """One microphone capture at a time. No callback can restart a cancelled turn."""
 
     def __init__(self):
         self._tts_lock = threading.Lock()
-        self._is_speaking = False
+        self._mic_lock = threading.Lock()
+        self._capture = None
+        self._utterance = None
         self._engine = None
         if pyttsx3 is not None:
             try:
@@ -28,78 +45,89 @@ class VoiceEngine:
 
     @property
     def is_speaking(self) -> bool:
-        return self._is_speaking
+        return self._utterance is not None
 
-    def stop_speaking(self) -> None:
-        """Stop any ongoing TTS playback safely."""
-        if self._engine is not None and self._is_speaking:
+    @property
+    def can_speak(self):
+        return self._engine is not None
+
+    def stop_speaking(self):
+        active, self._utterance = self._utterance, None
+        if active is not None and self._engine is not None:
             try:
                 self._engine.stop()
             except Exception:
                 pass
-        self._is_speaking = False
 
-    def speak(
-        self, text: str, on_done: Optional[Callable[[], None]] = None
-    ) -> None:
-        """
-        Speak text asynchronously without overlapping previous speech.
-        Invokes optional on_done() callback when playback finishes.
-        """
-        if not text or self._engine is None:
+    def cancel(self):
+        if self._capture is not None:
+            self._capture.set()
+        self.stop_speaking()
+
+    def speak(self, text: str, on_done: Optional[Callable[[], None]] = None):
+        self.cancel()
+        if not text or not self.can_speak:
             if on_done:
                 on_done()
             return
+        turn = self._utterance = object()
 
-        # Prevent overlapping speech responses
-        self.stop_speaking()
-
-        def _run():
+        def run():
             with self._tts_lock:
-                self._is_speaking = True
+                if turn is not self._utterance:
+                    return
                 try:
                     self._engine.say(text)
                     self._engine.runAndWait()
                 except Exception:
-                    pass
-                finally:
-                    self._is_speaking = False
+                    self._engine = None
+                if turn is not self._utterance:
+                    return
+                self._utterance = None
             if on_done:
                 on_done()
 
-        threading.Thread(target=_run, daemon=True).start()
+        threading.Thread(target=run, daemon=True).start()
 
-    def listen_once(
-        self,
-        on_result: Callable[[Optional[str], Optional[str]], None],
-        timeout: int = 5,
-        phrase_time_limit: int = 8,
-    ) -> None:
-        """Record from microphone and transcribe using Google Speech Recognition."""
+    def listen_once(self, on_result: Callable[[Optional[str], Optional[str]], None],
+                    timeout: int = 5, phrase_time_limit: int = 8):
+        self.cancel()
         if sr is None:
-            on_result(None, "SpeechRecognition package is not installed.")
+            on_result(None, "Voice input is unavailable. Please use the keyboard.")
             return
+        if not self._mic_lock.acquire(blocking=False):
+            on_result(None, "The microphone is closing. Tap Speak again in a moment.")
+            return
+        cancelled = self._capture = threading.Event()
 
-        # Stop TTS before opening microphone so assistant doesn't hear itself
-        self.stop_speaking()
-
-        def _worker():
-            recognizer = sr.Recognizer()
+        def worker():
+            text, error = None, None
             try:
+                recognizer = sr.Recognizer()
+                recognizer.operation_timeout = 8
                 with sr.Microphone() as source:
-                    recognizer.adjust_for_ambient_noise(source, duration=0.5)
-                    audio = recognizer.listen(
-                        source, timeout=timeout, phrase_time_limit=phrase_time_limit
-                    )
-                text = recognizer.recognize_google(audio)
-                on_result(text, None)
+                    stream = source.stream
+                    source.stream = _CancellableStream(stream, cancelled)
+                    try:
+                        recognizer.adjust_for_ambient_noise(source, duration=0.5)
+                        audio = recognizer.listen(source, timeout=timeout, phrase_time_limit=phrase_time_limit)
+                    finally:
+                        source.stream = stream
+                if not cancelled.is_set():
+                    text = recognizer.recognize_google(audio)
+            except _CaptureCancelled:
+                return
             except sr.WaitTimeoutError:
-                on_result(None, "No speech detected. Please try again.")
+                error = "No speech detected. Tap Speak to try again."
             except sr.UnknownValueError:
-                on_result(None, "Could not understand audio. Please speak clearly.")
-            except sr.RequestError as exc:
-                on_result(None, f"Speech recognition service unavailable: {exc}")
-            except Exception as exc:
-                on_result(None, f"Microphone error: {exc}")
+                error = "I couldn't hear that clearly. Try again or type your question."
+            except sr.RequestError:
+                error = "Voice recognition is unavailable. Please type your question."
+            except Exception:
+                error = "Microphone unavailable. Please use the keyboard."
+            finally:
+                self._mic_lock.release()
+            if not cancelled.is_set():
+                on_result(text, error)
 
-        threading.Thread(target=_worker, daemon=True).start()
+        threading.Thread(target=worker, daemon=True).start()

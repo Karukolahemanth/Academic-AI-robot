@@ -1,0 +1,26 @@
+# Overlay for integration/run.py only. The runner validates isolation before starting.
+services:
+  mysqldb:
+    container_name: !reset null
+    ports: !reset []
+    restart: "no"
+    environment:
+      MYSQL_DATABASE: academicflow_test
+  backend:
+    container_name: !reset null
+    volumes: !reset []
+    ports: !override
+      - "127.0.0.1::5000"
+    restart: "no"
+    environment:
+      DB_NAME: academicflow_test
+      KIOSK_HOD_ID: "1"
+      HOD_DEPARTMENT: Engineering
+      TWILIO_ACCOUNT_SID: ""
+      TWILIO_AUTH_TOKEN: ""
+      TWILIO_FROM_NUMBER: ""
+      FAST2SMS_API_KEY: ""
+  frontend:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1::80"

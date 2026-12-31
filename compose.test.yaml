@@ -1,0 +1,45 @@
+# Disposable backend integration tests. No host ports or persistent volumes.
+services:
+  testdb:
+    image: mysql:8.0
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_DATABASE: academicflow_test
+      MYSQL_USER: test_staff
+      MYSQL_PASSWORD: ${TEST_DB_PASSWORD:?Set a temporary test password}
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+  tests:
+    image: ${TEST_BACKEND_IMAGE:-academicflow-ai-phase2-tests}
+    build: ./backend
+    depends_on:
+      testdb:
+        condition: service_healthy
+    working_dir: /suite
+    volumes:
+      - ./backend/auth.py:/suite/auth.py:ro
+      - ./backend/database.py:/suite/database.py:ro
+      - ./backend/limits.py:/suite/limits.py:ro
+      - ./backend/main.py:/suite/main.py:ro
+      - ./backend/operations.py:/suite/operations.py:ro
+      - ./backend/models:/suite/models:ro
+      - ./backend/migrations:/suite/migrations:ro
+      - ./backend/routers:/suite/routers:ro
+      - ./raspberry_pi_kiosk/api_client.py:/suite/api_client.py:ro
+      - ./backend/tests:/suite/tests:ro
+    environment:
+      DB_HOST: testdb
+      DB_USER: test_staff
+      DB_NAME: academicflow_test
+      DB_PASSWORD: ${TEST_DB_PASSWORD}
+      JWT_SECRET: ${TEST_JWT_SECRET:?Set a temporary test signing key}
+      PYTHONDONTWRITEBYTECODE: "1"
+    entrypoint: ["python", "-B", "-m", "unittest", "discover", "-s", "tests", "-v"]
+networks:
+  default:
+    internal: true

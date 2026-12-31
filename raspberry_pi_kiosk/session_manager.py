@@ -1,112 +1,115 @@
+"""Bounded visitor memory. Gemini has no separate transcript or saved conversation ID."""
 import os
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from threading import RLock
+from typing import Dict, List, Optional
+
+from assistant_policy import contains_identifier, normalize, requires_private_entry
 
 
-@dataclass
+@dataclass(frozen=True)
 class ConversationMessage:
-    """Single turn entry in a visitor's isolated conversation history."""
-
-    role: str  # "user" | "assistant"
+    role: str
     content: str
-    channel: str = "text"  # "text" | "voice"
+    channel: str = "text"
     timestamp: float = field(default_factory=time.time)
 
 
 @dataclass
 class VisitorSession:
-    """Isolated state for one visitor conversation."""
-
     session_id: str
-    created_at: float = field(default_factory=time.time)
-    last_active: float = field(default_factory=time.time)
+    last_active: float = field(default_factory=time.monotonic)
     history: List[ConversationMessage] = field(default_factory=list)
-    verified_student_data: Optional[dict] = None
-    gemini_chat: Optional[Any] = None
+    topic: str = ""
+    source: str = ""
+
+
+# Carry only one relevant topic forward. A new subject starts a separate search.
+def is_followup(text):
+    if re.search(r"\b(?:this|that|their) (?:department|office|college|university)\b", text, re.I):
+        return False
+    return bool(re.search(
+        r"\b(?:he|him|his|she|her|they|them|their|there|that|those|it|its|these|this|the same)\b|"
+        r"^(?:and |what about )?(?:where|when|which (?:room|floor|block)|what time|who|how much)[?!. ]*$",
+        text, re.I
+    ))
 
 
 class ConversationSessionManager:
-    """
-    Manages isolated multi-turn visitor sessions with bounded history
-    for lightweight execution on Raspberry Pi 4.
-    """
-
     def __init__(self, max_history_messages: Optional[int] = None):
-        env_limit = os.getenv("MAX_HISTORY_MESSAGES", "12")
-        self.max_history_messages = max(
-            2, max_history_messages if max_history_messages is not None else int(env_limit)
-        )
+        try:
+            limit = int(os.getenv("MAX_HISTORY_MESSAGES", "12")) if max_history_messages is None else max_history_messages
+        except ValueError:
+            limit = 12
+        self.max_history_messages = min(40, max(2, limit))
         self._sessions: Dict[str, VisitorSession] = {}
+        self._lock = RLock()
 
-    def create_session(self) -> str:
-        """Create and register a new isolated visitor session."""
-        session_id = uuid.uuid4().hex[:12]
-        self._sessions[session_id] = VisitorSession(session_id=session_id)
-        return session_id
+    def create_session(self):
+        with self._lock:
+            sid = uuid.uuid4().hex
+            self._sessions[sid] = VisitorSession(sid)
+            return sid
 
-    def get_session(self, session_id: Optional[str]) -> VisitorSession:
-        """Retrieve an existing session or create one if missing/expired."""
-        if not session_id or session_id not in self._sessions:
-            new_id = session_id or uuid.uuid4().hex[:12]
-            self._sessions[new_id] = VisitorSession(session_id=new_id)
-            return self._sessions[new_id]
-        session = self._sessions[session_id]
-        session.last_active = time.time()
-        return session
+    def active_session(self, session_id):
+        with self._lock:
+            return self._sessions.get(session_id)
 
-    @staticmethod
-    def _sanitize_content(text: str) -> str:
-        """Avoid storing raw 6-digit OTPs or long phone numbers in persistent memory."""
-        sanitized = re.sub(r"\b\d{6}\b", "[OTP]", text)
-        return sanitized.strip()
+    def get_session(self, session_id):
+        """Only a deliberate new conversation may allocate a session."""
+        return self.active_session(session_id or self.create_session())
 
-    def add_message(
-        self, session_id: str, role: str, content: str, channel: str = "text"
-    ) -> None:
-        """Append a message and enforce the sliding-window history limit."""
-        session = self.get_session(session_id)
-        session.history.append(
-            ConversationMessage(
-                role=role,
-                content=self._sanitize_content(content),
-                channel=channel,
-            )
-        )
-        if len(session.history) > self.max_history_messages:
-            session.history = session.history[-self.max_history_messages :]
+    def get_history(self, session_id):
+        with self._lock:
+            session = self.active_session(session_id)
+            return list(session.history) if session else []
 
-    def get_history(self, session_id: str) -> List[ConversationMessage]:
-        """Return bounded conversation history for a given session."""
-        return list(self.get_session(session_id).history)
+    def add_message(self, session_id, role, content, channel="text"):
+        content = normalize(content)
+        if contains_identifier(content) or (role == "user" and requires_private_entry(content)):
+            return
+        with self._lock:
+            session = self.active_session(session_id)
+            if not session:
+                return
+            session.last_active = time.monotonic()
+            session.history.append(ConversationMessage(role, content[:1200], channel))
+            del session.history[:-self.max_history_messages]
 
-    def build_context_query(self, session_id: str, current_query: str) -> str:
-        """
-        Combine recent conversation turns with the current query so RAG retrieval
-        resolves follow-up questions and pronouns (e.g. 'he', 'his', 'there').
-        """
-        history = self.get_history(session_id)
-        if not history:
-            return current_query
-        recent_user_turns = [m.content for m in history[-4:] if m.role == "user"]
-        if not recent_user_turns:
-            return current_query
-        return " | ".join(recent_user_turns + [current_query])
+    def complete_turn(self, sid, question, reply, channel, topic, source):
+        """Publish a whole turn only if the visitor was still present when it finished."""
+        if requires_private_entry(question) or contains_identifier(reply):
+            return False
+        with self._lock:
+            session = self.active_session(sid)
+            if session is None:
+                return False
+            self.add_message(sid, "user", question, channel)
+            self.add_message(sid, "assistant", reply, channel)
+            session.topic = topic[:500]
+            session.source = source
+            return True
 
-    def reset_session(self, session_id: Optional[str]) -> str:
-        """Delete an existing session and return a brand-new session_id."""
-        if session_id and session_id in self._sessions:
-            del self._sessions[session_id]
-        return self.create_session()
+    def build_context_query(self, session_id, current_query):
+        with self._lock:
+            session = self.active_session(session_id)
+            topic = session.topic if session else ""
+        if topic and topic != current_query and is_followup(current_query):
+            return f"{topic} | {current_query}"
+        return current_query
 
-    def cleanup_expired(self, ttl_seconds: int = 300) -> int:
-        """Remove inactive sessions older than ttl_seconds."""
-        now = time.time()
-        expired = [
-            sid for sid, s in self._sessions.items() if (now - s.last_active) > ttl_seconds
-        ]
-        for sid in expired:
-            del self._sessions[sid]
-        return len(expired)
+    def reset_session(self, session_id):
+        with self._lock:
+            self._sessions.pop(session_id, None)
+            return self.create_session()
+
+    def cleanup_expired(self, ttl_seconds=300):
+        with self._lock:
+            cutoff = time.monotonic() - ttl_seconds
+            expired = [sid for sid, s in self._sessions.items() if s.last_active < cutoff]
+            for sid in expired:
+                del self._sessions[sid]
+            return len(expired)

@@ -1,18 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import asc, desc
-from pydantic import BaseModel, field_validator
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Literal, Optional
 from datetime import date
 from database import get_db
 from models.models import ToDoTask
-from auth import get_current_user
+from auth import require_hod
 
 router = APIRouter(prefix="/api/todo", tags=["ToDo"])
 
 class TaskCreate(BaseModel):
-    title: str
-    priority: Optional[str] = "medium"
+    model_config = ConfigDict(str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=255)
+    priority: Literal["low", "medium", "high"] = "medium"
     due_date: Optional[date] = None
 
     @field_validator("due_date", mode="before")
@@ -23,8 +24,9 @@ class TaskCreate(BaseModel):
         return v
 
 class TaskUpdate(BaseModel):
-    title: Optional[str] = None
-    priority: Optional[str] = None
+    model_config = ConfigDict(str_strip_whitespace=True)
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    priority: Literal["low", "medium", "high"] | None = None
     due_date: Optional[date] = None
     is_completed: Optional[bool] = None
 
@@ -38,7 +40,7 @@ class TaskUpdate(BaseModel):
 # ── GET /api/todo/ ────────────────────────────────────────────────────────────
 @router.get("/")
 @router.get("", include_in_schema=False)
-def get_tasks(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def get_tasks(db: Session = Depends(get_db), current_user: dict = Depends(require_hod)):
     tasks = db.query(ToDoTask).filter(ToDoTask.user_id == current_user["user_id"]).order_by(
         asc(ToDoTask.is_completed), desc(ToDoTask.task_id)
     ).all()
@@ -47,7 +49,7 @@ def get_tasks(db: Session = Depends(get_db), current_user: dict = Depends(get_cu
 # ── POST /api/todo/ ───────────────────────────────────────────────────────────
 @router.post("/", status_code=201)
 @router.post("", status_code=201, include_in_schema=False)
-def add_task(payload: TaskCreate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def add_task(payload: TaskCreate, db: Session = Depends(get_db), current_user: dict = Depends(require_hod)):
     task = ToDoTask(
         user_id=current_user["user_id"],
         title=payload.title,
@@ -62,7 +64,7 @@ def add_task(payload: TaskCreate, db: Session = Depends(get_db), current_user: d
 
 # ── PUT /api/todo/{task_id} ───────────────────────────────────────────────────
 @router.put("/{task_id}")
-def update_task(task_id: int, payload: TaskUpdate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def update_task(task_id: int, payload: TaskUpdate, db: Session = Depends(get_db), current_user: dict = Depends(require_hod)):
     task = db.query(ToDoTask).filter(ToDoTask.task_id == task_id, ToDoTask.user_id == current_user["user_id"]).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -80,7 +82,7 @@ def update_task(task_id: int, payload: TaskUpdate, db: Session = Depends(get_db)
 
 # ── DELETE /api/todo/{task_id} ────────────────────────────────────────────────
 @router.delete("/{task_id}")
-def delete_task(task_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user)):
+def delete_task(task_id: int, db: Session = Depends(get_db), current_user: dict = Depends(require_hod)):
     task = db.query(ToDoTask).filter(ToDoTask.task_id == task_id, ToDoTask.user_id == current_user["user_id"]).first()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")

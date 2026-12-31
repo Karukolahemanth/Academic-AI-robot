@@ -1,8 +1,10 @@
 customtkinter==5.2.2
 requests==2.32.3
 python-dotenv==1.0.1
-google-generativeai==0.8.3
+google-genai==3.12.0
 chromadb==0.5.20
+# ChromaDB 0.5 uses the positional capture API even with telemetry disabled.
+posthog==5.4.0
 SpeechRecognition==3.10.4
 pyttsx3==2.98
 Pillow==10.4.0

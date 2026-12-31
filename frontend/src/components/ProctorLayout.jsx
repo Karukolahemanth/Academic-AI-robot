@@ -3,7 +3,7 @@ import { FaSun, FaMoon, FaSignOutAlt } from "react-icons/fa";
 import { LayoutDashboard, Users, FileText, Settings, X } from "lucide-react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import ProfileDropdown from "./ProfileDropdown";
-import { useAuth } from "../App";
+import { useAuth } from "../authContext";
 import ProctorProfile from "./ProctorProfile"; // ✅ Import the profile component
 
 const sidebarItems = [
@@ -40,7 +40,7 @@ const ProctorLayout = ({ children }) => {
   };
 
   return (
-    <div className="h-screen w-full flex p-3 lg:p-4 gap-4 bg-[var(--body-bg)] text-slate-800 dark:text-slate-200 overflow-hidden transition-all duration-500">
+    <div className="proctor-shell h-screen w-full flex p-3 lg:p-4 gap-4 bg-[var(--body-bg)] text-slate-800 dark:text-slate-200 overflow-hidden transition-all duration-500">
       
       {/* --- SIDEBAR --- */}
       <aside className="hidden lg:flex w-64 flex-col rounded-2xl neu-raised p-6 flex-shrink-0 h-full sticky top-0 
@@ -85,13 +85,13 @@ const ProctorLayout = ({ children }) => {
       {/* --- MAIN CONTENT --- */}
       <div className="flex-1 flex flex-col gap-4 min-w-0 h-full overflow-hidden">
         
-        <header className="flex justify-between items-center px-8 py-4 rounded-xl neu-raised flex-shrink-0 dark:bg-slate-800/40 dark:backdrop-blur-xl dark:border-white/10 shadow-lg">
+        <header className="flex justify-between items-center px-3 md:px-6 py-4 rounded-xl neu-raised flex-shrink-0 dark:bg-slate-800/40 dark:backdrop-blur-xl dark:border-white/10 shadow-lg">
           <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight">
              {sidebarItems.find(i => i.path === location.pathname)?.name || "Dashboard"}
           </h2>
 
           <div className="flex items-center gap-4 relative">
-            <button onClick={toggleDarkMode} className="p-2.5 rounded-xl neu-raised text-slate-600 dark:text-cyan-400 hover:text-amber-500 transition-colors">
+            <button aria-label="Switch color theme" onClick={toggleDarkMode} className="p-2.5 rounded-xl neu-raised text-slate-600 dark:text-cyan-400 hover:text-amber-500 transition-colors">
               {darkMode ? <FaSun className="text-yellow-400" /> : <FaMoon />}
             </button>
             <div className="h-6 w-px bg-slate-300 dark:bg-white/10 mx-1" />
@@ -104,7 +104,14 @@ const ProctorLayout = ({ children }) => {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto no-scrollbar">
+        <nav className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-sm shrink-0 lg:hidden">
+          {sidebarItems.map(item => <NavLink key={item.path} to={item.path}
+            className={({isActive}) => "rounded-lg flex items-center justify-center gap-2 py-2 " +
+              (isActive ? "bg-emerald-100 dark:bg-slate-800 text-emerald-800 dark:text-cyan-300 font-bold" : "")}>
+            {item.icon}{item.name}
+          </NavLink>)}
+        </nav>
+        <main key={location.pathname} className="flex-1 overflow-y-auto no-scrollbar">
           <div className="pb-8 animate-in fade-in slide-in-from-bottom-2 duration-700">
             {children}
           </div>

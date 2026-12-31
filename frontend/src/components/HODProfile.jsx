@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import axios from "axios";
-import { useAuth } from "../App";
+import { useAuth } from "../authContext";
 import { User, Mail, Building, Phone, Briefcase, Loader } from "lucide-react";
 
 const HODProfile = () => {
@@ -11,12 +11,12 @@ const HODProfile = () => {
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const res = await axios.get("http://localhost:5000/api/hod/profile", {
+        const res = await axios.get("/api/hod/profile", {
           headers: { Authorization: `Bearer ${token}` },
         });
         setProfile(res.data);
       } catch (err) {
-        console.error("Error fetching HOD profile:", err);
+        console.error("Error fetching HOD profile:", err.message);
       } finally {
         setLoading(false);
       }

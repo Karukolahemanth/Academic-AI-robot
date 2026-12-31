@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
-import { useAuth } from "../App";
+import { useAuth } from "../authContext";
 import { User, Mail, Lock, Save, Settings, Loader, CheckCircle, AlertTriangle } from "lucide-react";
 
 const ProctorSettings = () => {
-  const { token } = useAuth();
+  const { token, logout } = useAuth();
   const [formData, setFormData] = useState({ name: "", email: "", password: "" });
   const [status, setStatus] = useState({ type: "", msg: "" });
   const [loading, setLoading] = useState(true);
@@ -13,12 +13,12 @@ const ProctorSettings = () => {
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const res = await axios.get("http://localhost:5000/api/proctor/profile", {
+        const res = await axios.get("/api/proctor/profile", {
           headers: { Authorization: `Bearer ${token}` },
         });
         setFormData({ name: res.data.name, email: res.data.email, password: "" });
       } catch (err) {
-        console.error("Error fetching profile:", err);
+        console.error("Error fetching profile:", err.message);
       } finally {
         setLoading(false);
       }
@@ -32,16 +32,19 @@ const ProctorSettings = () => {
     setSaving(true);
     setStatus({ type: "", msg: "" });
     try {
-      await axios.put("http://localhost:5000/api/proctor/settings/update", formData, {
+      await axios.put("/api/proctor/settings/update", formData, {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (formData.password.trim()) {
+        logout();
+        return;
+      }
       setStatus({ type: "success", msg: "Profile updated successfully!" });
       // Clear password field after successful update
       setFormData(prev => ({ ...prev, password: "" }));
       setTimeout(() => setStatus({ type: "", msg: "" }), 3000);
     } catch (err) {
-      console.error("Error updating profile:", err);
-      setStatus({ type: "error", msg: "Failed to update profile. Try again." });
+      setStatus({ type: "error", msg: err.response?.data?.detail || "Failed to update profile. Try again." });
     } finally {
       setSaving(false);
     }

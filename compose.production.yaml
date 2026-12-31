@@ -1,0 +1,49 @@
+# Apply after docker-compose.yml using a separate project name and private env file.
+x-logging: &bounded
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  mysqldb:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+    logging: *bounded
+
+  backend:
+    container_name: !reset null
+    ports: !reset []
+    volumes: !reset []
+    command: !reset null
+    environment:
+      APP_ENV: production
+      # Only Nginx publishes a port and it replaces the forwarding headers.
+      FORWARDED_ALLOW_IPS: "*"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    restart: unless-stopped
+    logging: *bounded
+
+  frontend:
+    container_name: !reset null
+    build:
+      args:
+        NGINX_CONFIG: nginx.production.conf
+    ports: !override
+      - "443:8443"
+    secrets:
+      - tls_chain
+      - tls_key
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    logging: *bounded
+
+secrets:
+  tls_chain:
+    file: ${TLS_CERT_FILE:?Set TLS_CERT_FILE to the certificate chain outside this repository}
+  tls_key:
+    file: ${TLS_KEY_FILE:?Set TLS_KEY_FILE to the private key outside this repository}

@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { FaSun, FaMoon, FaBell, FaHome, FaCalendarAlt, FaUsers, FaHistory, FaSignOutAlt } from "react-icons/fa";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import axios from "axios";
+import { VisitContext, useOfficeFeed } from "../visits";
+import { DecisionDialog } from "./HODAppointments";
 import { X } from "lucide-react"; // Import X icon
 import ProfileDropdown from "./ProfileDropdown";
 import HODSettings from "./HODSettings"; 
 import HODProfile from "./HODProfile"; // ✅ Import the new profile component
-import { useAuth } from "../App"; 
+import { useAuth } from "../authContext";
 
 const sidebarItems = [
   { name: "Overview", path: "/hod/dashboard", icon: <FaHome /> },
@@ -17,7 +18,6 @@ const sidebarItems = [
 
 const DashboardLayout = ({ children }) => {
   const [darkMode, setDarkMode] = useState(false);
-  const [newVisitors, setNewVisitors] = useState([]);
   const [showDropdown, setShowDropdown] = useState(false);
   
   // Modal States
@@ -27,6 +27,8 @@ const DashboardLayout = ({ children }) => {
   const { token, logout } = useAuth(); 
   const location = useLocation();
   const navigate = useNavigate();
+  const feed = useOfficeFeed(token, location.pathname);
+  const { newVisitors } = feed;
 
   const toggleDarkMode = () => {
     setDarkMode(!darkMode);
@@ -46,53 +48,16 @@ const DashboardLayout = ({ children }) => {
     navigate("/", { replace: true });
   };
 
-  // ... (Keep existing fetchQueuedVisitors and notification logic exactly as is) ...
-  const fetchQueuedVisitors = async () => {
-    if (!token) return;
-    try {
-      const res = await axios.get("http://localhost:5000/api/visit_logs/queued", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setNewVisitors(res.data || []);
-    } catch (err) {
-      console.error("Failed to fetch queued visitors:", err.message);
-    }
-  };
-
   useEffect(() => {
-    fetchQueuedVisitors();
-    const interval = setInterval(fetchQueuedVisitors, 10000);
-    return () => clearInterval(interval);
-  }, [token]);
-
-  const handleBellClick = (e) => {
-    e.stopPropagation();
-    setShowDropdown(!showDropdown);
-  };
-
-  useEffect(() => {
-    const handleClickOutside = async (e) => {
-      if (!e.target.closest(".notification-area") && showDropdown) {
-        setShowDropdown(false);
-        if (newVisitors.length > 0) {
-          setTimeout(async () => {
-            try {
-              await axios.put("http://localhost:5000/api/visit_logs/acknowledge-new", {}, { 
-                headers: { Authorization: `Bearer ${token}` } 
-              });
-              setNewVisitors([]);
-            } catch (err) {
-              console.error("Failed to acknowledge:", err.message);
-            }
-          }, 1000);
-        }
-      }
+    const outside = e => {
+      if (!e.target.closest(".notification-area")) setShowDropdown(false);
     };
-    document.addEventListener("click", handleClickOutside);
-    return () => document.removeEventListener("click", handleClickOutside);
-  }, [newVisitors, showDropdown, token]);
+    document.addEventListener("click", outside);
+    return () => document.removeEventListener("click", outside);
+  }, []);
 
   return (
+    <VisitContext.Provider value={feed}>
     <div className="h-screen w-full flex p-3 lg:p-4 gap-4 bg-[var(--body-bg)] text-slate-800 dark:text-slate-200 overflow-hidden transition-all duration-500">
       
       {/* --- SIDEBAR --- */}
@@ -136,22 +101,22 @@ const DashboardLayout = ({ children }) => {
         </div>
       </aside>
 
-      {/* --- MAIN CONTENT AREA --- */}
+      {/* Main content */}
       <div className="flex-1 flex flex-col gap-4 min-w-0 h-full overflow-hidden">
         
-        <header className="flex justify-between items-center px-8 py-4 rounded-xl neu-raised flex-shrink-0
+        <header className="flex justify-between items-center px-3 md:px-6 py-4 rounded-xl neu-raised flex-shrink-0
                          dark:bg-slate-800/40 dark:backdrop-blur-xl dark:border-white/10 shadow-lg">
           <h2 className="text-xl font-bold text-slate-800 dark:text-white tracking-tight">
              {sidebarItems.find(i => i.path === location.pathname)?.name || "Dashboard"}
           </h2>
 
           <div className="flex items-center gap-4 relative notification-area">
-            <button onClick={toggleDarkMode} className="p-2.5 rounded-xl neu-raised text-slate-600 dark:text-cyan-400">
+            <button aria-label="Switch color theme" onClick={toggleDarkMode} className="p-2.5 rounded-xl neu-raised text-slate-600 dark:text-cyan-400">
               {darkMode ? <FaSun className="text-yellow-400" /> : <FaMoon className="text-indigo-600" />}
             </button>
             
             <div className="relative">
-              <button onClick={handleBellClick} className="p-2.5 rounded-xl neu-raised text-slate-600 dark:text-cyan-400 relative">
+              <button aria-label="New visitor requests" aria-expanded={showDropdown} onClick={() => setShowDropdown(!showDropdown)} className="p-2.5 rounded-xl neu-raised text-slate-600 dark:text-cyan-400 relative">
                 <FaBell />
                 {newVisitors.length > 0 && (
                   <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] rounded-full w-4 h-4 flex items-center justify-center animate-bounce">
@@ -161,7 +126,7 @@ const DashboardLayout = ({ children }) => {
               </button>
 
               {showDropdown && (
-                <div className="absolute right-0 mt-4 w-72 bg-white dark:bg-slate-800 shadow-2xl rounded-2xl border dark:border-slate-700 z-50 overflow-hidden animate-in fade-in slide-in-from-top-2">
+                <div className="absolute -right-12 mt-4 w-64 sm:w-72 bg-white dark:bg-slate-800 shadow-2xl rounded-2xl border dark:border-slate-700 z-50 overflow-hidden animate-in fade-in slide-in-from-top-2">
                   <div className="p-3 border-b dark:border-slate-700 font-bold text-xs text-slate-500 uppercase tracking-widest bg-slate-50 dark:bg-slate-900/50">
                     Recent Requests
                   </div>
@@ -169,7 +134,10 @@ const DashboardLayout = ({ children }) => {
                     {newVisitors.length > 0 ? (
                       newVisitors.map((visit) => (
                         <li key={visit.visit_id} className="p-3 hover:bg-slate-50 dark:hover:bg-slate-700/50 border-b dark:border-slate-700/50 last:border-0 transition-colors">
-                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">{visit.visitor_name}</p>
+                          <button className="text-xs font-bold text-indigo-600 dark:text-indigo-300" onClick={() => {
+                            setShowDropdown(false);
+                            navigate("/hod/appointments?visit=" + visit.visit_id);
+                          }}>#{visit.visit_id} · {visit.visitor_name}</button>
                           <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">{visit.purpose}</p>
                         </li>
                       ))
@@ -177,6 +145,11 @@ const DashboardLayout = ({ children }) => {
                       <li className="p-6 text-center text-[10px] text-slate-400 italic">No new requests</li>
                     )}
                   </ul>
+                  {newVisitors.length > 0 && <button className="w-full text-sm font-semibold p-3 text-indigo-600 dark:text-cyan-300"
+                    onClick={() => {
+                      feed.acknowledge(newVisitors.slice(0, 1000).map(v => v.visit_id));
+                      setShowDropdown(false);
+                    }}>Mark as seen</button>}
                 </div>
               )}
             </div>
@@ -191,9 +164,20 @@ const DashboardLayout = ({ children }) => {
           </div>
         </header>
 
+        <nav className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-sm shrink-0 lg:hidden">
+          {sidebarItems.map(item => <NavLink key={item.path} to={item.path}
+            className={({isActive}) => "rounded-lg flex items-center justify-center gap-2 py-2 " +
+              (isActive ? "bg-indigo-100 dark:bg-slate-800 text-indigo-700 dark:text-cyan-300 font-bold" : "")}>
+            {item.icon}{item.name}
+          </NavLink>)}
+        </nav>
         <main className="flex-1 overflow-y-auto no-scrollbar">
+          {feed.error && <div role="alert" className="mb-4 p-3 bg-amber-50 text-amber-900 text-sm rounded-xl">
+            {feed.error} <button className="font-bold underline" onClick={feed.refresh}>Retry</button>
+          </div>}
           <div className="pb-8 animate-in fade-in slide-in-from-bottom-2 duration-700">
             {children}
+            {feed.decision && <DecisionDialog/>}
           </div>
         </main>
       </div>
@@ -241,6 +225,7 @@ const DashboardLayout = ({ children }) => {
       )}
 
     </div>
+    </VisitContext.Provider>
   );
 };
 

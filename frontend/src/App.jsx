@@ -1,49 +1,80 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { useState, useLayoutEffect } from 'react';
+import axios from 'axios';
+import { AuthContext, useAuth } from './authContext';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import AuthForm from './components/AuthForm.jsx';
-import DashboardLayout from './components/DashboardLayout.jsx';
-import HODToDoList from './components/HODToDoList.jsx';
-import HODAppointments from './components/HODAppointments.jsx';
-import HODAvailabilityEditor from './components/HODAvailabilityEditor.jsx';
-import Appointments from "./components/Appointments.jsx";
-import HODHistory from "./components/HODHistory.jsx";
-import HODStudents from './components/HODStudents.jsx';
-import ProctorLayout from './components/ProctorLayout.jsx';
-import ProctorProfile from './components/ProctorProfile.jsx';
-import ProctorSettings from './components/ProctorSettings.jsx';
-import ProctorDashboard from './components/ProctorDashboard.jsx';
-import ProctorStudents from './components/ProctorStudents.jsx';
-import HODProfile from './components/HODProfile.jsx';
-// --- Authentication Context ---
-const AuthContext = createContext(null);
-export const useAuth = () => useContext(AuthContext);
 
+// Defer the calendar, charts and protected pages until a staff route needs them.
+const DashboardLayout = React.lazy(() => import('./components/DashboardLayout.jsx'));
+const HODHome = React.lazy(() => import('./components/HODHome.jsx'));
+const Appointments = React.lazy(() => import('./components/Appointments.jsx'));
+const HODHistory = React.lazy(() => import('./components/HODHistory.jsx'));
+const HODStudents = React.lazy(() => import('./components/HODStudents.jsx'));
+const ProctorLayout = React.lazy(() => import('./components/ProctorLayout.jsx'));
+const ProctorProfile = React.lazy(() => import('./components/ProctorProfile.jsx'));
+const ProctorSettings = React.lazy(() => import('./components/ProctorSettings.jsx'));
+const ProctorDashboard = React.lazy(() => import('./components/ProctorDashboard.jsx'));
+const ProctorStudents = React.lazy(() => import('./components/ProctorStudents.jsx'));
+const HODProfile = React.lazy(() => import('./components/HODProfile.jsx'));
+
+// --- Authentication Context ---
 const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(() => {
-        const storedUser = localStorage.getItem('user');
-        return storedUser ? JSON.parse(storedUser) : null;
+        try {
+            return JSON.parse(localStorage.getItem('user'));
+        } catch {
+            return null;
+        }
     });
     const [token, setToken] = useState(localStorage.getItem('token') || null);
 
-    useEffect(() => {
-        if (token && user) {
-            localStorage.setItem('token', token);
-            localStorage.setItem('user', JSON.stringify(user));
-        } else {
-            localStorage.removeItem('token');
-            localStorage.removeItem('user');
-        }
-    }, [token, user]);
-
     const login = (newToken, userData) => {
+        // Existing dashboard requests read storage as soon as their routes mount.
+        localStorage.setItem('token', newToken);
+        localStorage.setItem('user', JSON.stringify(userData));
         setToken(newToken);
         setUser(userData);
     };
 
     const logout = () => {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
         setToken(null);
         setUser(null);
     };
+
+    useLayoutEffect(() => {
+        if (!token) return;
+        // The server validates every token. The timer only clears the staff screen on expiry.
+        let expires;
+        try {
+            const body = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+            expires = JSON.parse(atob(body)).exp * 1000;
+        } catch {
+            logout();
+            return;
+        }
+        if (!Number.isFinite(expires) || expires <= Date.now()) {
+            logout();
+            return;
+        }
+        const timeout = window.setTimeout(logout, expires - Date.now());
+        const interceptor = axios.interceptors.response.use(undefined, error => {
+            if (error.response?.status === 401 &&
+                error.config?.headers?.Authorization === `Bearer ${token}` &&
+                localStorage.getItem('token') === token) logout();
+            return Promise.reject(error);
+        });
+        const onStorage = event => {
+            if (event.key === 'token' && event.newValue !== token) window.location.replace('/');
+        };
+        window.addEventListener('storage', onStorage);
+        return () => {
+            window.clearTimeout(timeout);
+            axios.interceptors.response.eject(interceptor);
+            window.removeEventListener('storage', onStorage);
+        };
+    }, [token]);
 
     return (
         <AuthContext.Provider value={{ token, user, login, logout }}>
@@ -54,133 +85,131 @@ const AuthProvider = ({ children }) => {
 
 // --- Protected Route ---
 const ProtectedRoute = ({ allowedRoles }) => {
-    const { token, user, logout } = useAuth();
+    const { token, user } = useAuth();
 
     if (!token || !user) return <Navigate to="/" replace />;
     if (allowedRoles && !allowedRoles.includes(user.role)) {
-        logout();
         return <Navigate to="/" replace />;
     }
 
     return <Outlet />;
 };
 
-// --- HOD Home View ---
-const HODHome = () => (
-    <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 lg:gap-8 items-start">
-        
-        {/* LEFT COLUMN: Stacked Availability and Pending */}
-        <div className="flex flex-col gap-6 lg:gap-8">
-            <section className="animate-in fade-in slide-in-from-bottom-2 duration-500">
-                <HODAvailabilityEditor />
-            </section>
-            
-            {/* We pass a prop to HODAppointments to only show Pending here */}
-            <section className="animate-in fade-in slide-in-from-bottom-4 duration-1000">
-                <HODAppointments view="left_stack" />
-            </section>
-        </div>
+// A tab kept open during a deployment may reference a retired chunk.
+class PageBoundary extends React.Component {
+    state = { failed: false };
 
-        {/* RIGHT COLUMN: Task Queue and Scheduled Stack */}
-        <div className="flex flex-col gap-6 lg:gap-8">
-            <section className="animate-in fade-in slide-in-from-bottom-3 duration-700">
-                <HODToDoList />
-            </section>
-            
-            {/* Scheduled visits can go here or remain in the combined component */}
-            <section className="animate-in fade-in slide-in-from-bottom-4 duration-1000">
-                <HODAppointments view="right_stack" />
-            </section>
-        </div>
-    </div>
-);
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
 
-
+    render() {
+        if (this.state.failed) {
+            return <main role="alert" className="p-8 text-slate-800">
+                <p>This page could not load. Check your connection and try again.</p>
+                <button className="mt-4 underline" onClick={() => window.location.reload()}>Reload page</button>
+            </main>;
+        }
+        return this.props.children;
+    }
+}
 
 // --- Main App ---
 const App = () => (
     <Router>
         <AuthProvider>
-            <Routes>
-                {/* Public */}
-                <Route path="/" element={<AuthForm />} />
+            <PageBoundary>
+                <React.Suspense fallback={<p role="status" className="p-8">Loading dashboard…</p>}>
+                    <Routes>
+                        {/* Public */}
+                        <Route path="/" element={<AuthForm />} />
 
-                {/* HOD Protected */}
-                <Route element={<ProtectedRoute allowedRoles={['HOD']} />}>
-                    <Route
-                        path="/hod/dashboard"
-                        element={
-                            <DashboardLayout>
-                                <HODHome />
-                            </DashboardLayout>
-                        }
-                    />
-                    <Route
-                        path="/hod/appointments"
-                        element={
-                            <DashboardLayout>
-                                <Appointments />
-                            </DashboardLayout>
-                        }
-                    />
-                    <Route
-                        path="/hod/students"
-                        element={
-                            <DashboardLayout>
-                                <HODStudents />
-                            </DashboardLayout>
-                        }
-                    />
-                    <Route
-                        path="/hod/history"
-                        element={
-                            <DashboardLayout>
-                                <HODHistory />
-                            </DashboardLayout>
-                        }
-                    />
-                    <Route path="/hod/profile" element={<DashboardLayout><HODProfile /></DashboardLayout>} />
-                </Route>
+                        {/* HOD Protected */}
+                        <Route element={<ProtectedRoute allowedRoles={['HOD']} />}>
+                            <Route
+                                path="/hod/dashboard"
+                                element={
+                                    <DashboardLayout>
+                                        <HODHome />
+                                    </DashboardLayout>
+                                }
+                            />
+                            <Route
+                                path="/hod/appointments"
+                                element={
+                                    <DashboardLayout>
+                                        <Appointments />
+                                    </DashboardLayout>
+                                }
+                            />
+                            <Route
+                                path="/hod/students"
+                                element={
+                                    <DashboardLayout>
+                                        <HODStudents />
+                                    </DashboardLayout>
+                                }
+                            />
+                            <Route
+                                path="/hod/history"
+                                element={
+                                    <DashboardLayout>
+                                        <HODHistory />
+                                    </DashboardLayout>
+                                }
+                            />
+                            <Route path="/hod/profile" element={<DashboardLayout><HODProfile /></DashboardLayout>} />
+                        </Route>
 
-                {/* Proctor Protected */}
-                <Route element={<ProtectedRoute allowedRoles={['Proctor']} />}>
-                    <Route
-                        path="/proctor/dashboard"
-                        element={
-                            <ProctorLayout>
-                                <ProctorDashboard />
-                            </ProctorLayout>
-                        }
-                    />
-                    <Route
-                        path="/proctor/students"
-                        element={
-                            <ProctorLayout>
-                                <ProctorStudents />
-                            </ProctorLayout>
-                        }
-                    />
-                    <Route
-                        path="/proctor/profile"
-                        element={
-                            <ProctorLayout>
-                                <ProctorProfile />
-                            </ProctorLayout>
-                        }
-                    />
-                    <Route
-                        path="/proctor/settings"
-                        element={
-                            <ProctorLayout>
-                                <ProctorSettings />
-                            </ProctorLayout>
-                        }
-                    />
-                </Route>
+                        {/* Proctor Protected */}
+                        <Route element={<ProtectedRoute allowedRoles={['Proctor']} />}>
+                            <Route
+                                path="/proctor/dashboard"
+                                element={
+                                    <ProctorLayout>
+                                        <ProctorDashboard />
+                                    </ProctorLayout>
+                                }
+                            />
+                            <Route
+                                path="/proctor/students"
+                                element={
+                                    <ProctorLayout>
+                                        <ProctorStudents />
+                                    </ProctorLayout>
+                                }
+                            />
+                            <Route
+                                path="/proctor/reports"
+                                element={
+                                    <ProctorLayout>
+                                        <ProctorStudents reports />
+                                    </ProctorLayout>
+                                }
+                            />
+                            <Route
+                                path="/proctor/profile"
+                                element={
+                                    <ProctorLayout>
+                                        <ProctorProfile />
+                                    </ProctorLayout>
+                                }
+                            />
+                            <Route
+                                path="/proctor/settings"
+                                element={
+                                    <ProctorLayout>
+                                        <ProctorSettings />
+                                    </ProctorLayout>
+                                }
+                            />
+                        </Route>
 
-                {/* Fallback */}
-                <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
+                        {/* Fallback */}
+                        <Route path="*" element={<Navigate to="/" replace />} />
+                    </Routes>
+                </React.Suspense>
+            </PageBoundary>
         </AuthProvider>
     </Router>
 );

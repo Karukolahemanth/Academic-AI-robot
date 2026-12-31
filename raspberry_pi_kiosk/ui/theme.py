@@ -1,4 +1,5 @@
 import customtkinter as ctk
+from office_time import IST, office_time
 
 # ── Futuristic Smart Campus Kiosk Palette ─────────────────────────────────────
 BG_DARK      = "#080F1F"   # Primary dark navy canvas
@@ -46,7 +47,7 @@ class TopNavBar(ctk.CTkFrame):
             left,
             text="← Back",
             width=84,
-            height=42,
+            height=46,
             corner_radius=10,
             fg_color=BG_CARD,
             hover_color=BG_CARD_HOVER,
@@ -58,9 +59,9 @@ class TopNavBar(ctk.CTkFrame):
 
         ctk.CTkButton(
             left,
-            text="🏠 Home",
+            text="Home",
             width=92,
-            height=42,
+            height=46,
             corner_radius=10,
             fg_color=ACCENT_BLUE,
             hover_color=ACCENT_BLUE_H,

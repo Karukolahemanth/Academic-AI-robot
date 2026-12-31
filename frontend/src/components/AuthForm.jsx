@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
-import { useAuth } from '../App.jsx'; 
+import { GraduationCap } from 'lucide-react';
+import { useAuth } from "../authContext";
 import { useNavigate } from 'react-router-dom';
 
-const API_BASE_URL = 'http://localhost:5000/api/auth';
-const ANITS_LOGO = "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSXxlD_GBa451W89CB4HBtNKLVdoJvj16dJmA&s";
-
-const BG_IMAGE = "https://images.unsplash.com/photo-1517048676732-d65bc937f952?q=80&w=2070&auto=format&fit=crop";
+const API_BASE_URL = '/api/auth';
 
 const AuthForm = () => {
     const [isLogin, setIsLogin] = useState(true);
@@ -14,6 +12,7 @@ const AuthForm = () => {
         email: '',
         password: '',
         role: 'Proctor',
+        enrollment_code: '',
     });
     const [message, setMessage] = useState('');
     const [loading, setLoading] = useState(false);
@@ -22,7 +21,8 @@ const AuthForm = () => {
     const navigate = useNavigate();
 
     const handleChange = (e) => {
-        setFormData({ ...formData, [e.target.name]: e.target.value });
+        const { name, value } = e.target;
+        setFormData(prev => ({ ...prev, [name]: value, ...(name === 'role' && { enrollment_code: '' }) }));
     };
 
     const handleSubmit = async (e) => {
@@ -44,7 +44,7 @@ const AuthForm = () => {
             const data = await response.json();
 
             if (!response.ok) {
-                setMessage(data.message || 'Authentication failed.');
+                setMessage(typeof data.detail === 'string' ? data.detail : 'Check the required fields.');
                 return;
             }
 
@@ -52,11 +52,13 @@ const AuthForm = () => {
                 authLogin(data.accessToken, data.user);
                 navigate(data.user.role === 'HOD' ? '/hod/dashboard' : '/proctor/dashboard');
             } else {
-                setMessage('Account created! Please log in.');
+                setMessage(data.role === 'HOD'
+                    ? `Account created. Your HOD staff ID is ${data.userId}. Please sign in.`
+                    : 'Account created! Please log in.');
                 setIsLogin(true);
-                setFormData(prev => ({ ...prev, name: '', password: '' }));
+                setFormData(prev => ({ ...prev, name: '', password: '', enrollment_code: '' }));
             }
-        } catch (error) {
+        } catch {
             setMessage('Server unreachable.');
         } finally {
             setLoading(false);
@@ -65,36 +67,34 @@ const AuthForm = () => {
 
     return (
         <div className="h-screen w-full flex items-center justify-end font-sans relative overflow-hidden bg-slate-900 selection:bg-indigo-100">
-            {/* Professional Background with Gradient Overlay */}
-            <div 
-                className="absolute inset-0 z-0 bg-cover bg-center bg-no-repeat transition-all duration-1000"
-                style={{ backgroundImage: `linear-gradient(to right, rgba(15, 23, 42, 0.95), rgba(15, 23, 42, 0.5)), url('${BG_IMAGE}')` }}
-            ></div>
+            <div aria-hidden="true" className="absolute inset-0"
+                style={{ background: 'radial-gradient(ellipse at 88% 5%, #164e63, transparent 56%), radial-gradient(ellipse at 32% 110%, #312e81, transparent 60%), #0f172a' }}
+            />
 
             {/* Left Content Area */}
             <div className="hidden lg:flex flex-col justify-center p-20 z-10 w-1/2 h-full text-white pb-32">
                 <div className="flex items-center gap-3 mb-10">
-                    <img src={ANITS_LOGO} alt="ANITS" className="h-10 w-10 rounded-lg shadow-2xl bg-white p-0.5" />
+                    <GraduationCap aria-label="ANITS" className="h-10 w-10 text-cyan-300" />
                     <span className="text-2xl font-bold tracking-[0.4em] uppercase opacity-90">ANVIS</span>
                 </div>
                 
                 <h1 className="text-4xl xl:text-5xl font-black leading-[1.3] mb-12 drop-shadow-2xl">
-                    Smart Interaction. <br />
-                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400 font-extrabold">Centralized Data.</span>
+                    Manage visits. <br />
+                    <span className="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-indigo-400 font-extrabold">Track progress.</span>
                 </h1>
                 
                 <p className="text-lg text-slate-300 max-w-lg font-medium leading-relaxed mb-16 opacity-80">
-                    Bridging the gap between parents and faculty with AI-powered bot notifications and real-time student insights for HODs and Proctors.
+                    HODs manage visitor requests and department reports. Proctors review attendance, marks and follow-ups for their assigned students.
                 </p>
                 
                 <div className="flex gap-12 border-l-2 border-cyan-500 pl-8 py-3">
                     <div className="group">
-                        <p className="text-cyan-400 font-black text-2xl leading-none group-hover:scale-110 transition-transform">98%</p>
-                        <p className="text-slate-400 text-[10px] uppercase tracking-[0.2em] font-bold mt-2">Bot Accuracy</p>
+                        <p className="text-cyan-400 font-black text-2xl leading-none group-hover:scale-110 transition-transform">10 sec</p>
+                        <p className="text-slate-400 text-[10px] uppercase tracking-[0.2em] font-bold mt-2">Queue refresh</p>
                     </div>
                     <div className="group">
-                        <p className="text-cyan-400 font-black text-2xl leading-none group-hover:scale-110 transition-transform">Instant</p>
-                        <p className="text-slate-400 text-[10px] uppercase tracking-[0.2em] font-bold mt-2">System Alerts</p>
+                        <p className="text-cyan-400 font-black text-2xl leading-none group-hover:scale-110 transition-transform">30 min</p>
+                        <p className="text-slate-400 text-[10px] uppercase tracking-[0.2em] font-bold mt-2">Meeting length</p>
                     </div>
                 </div>
             </div>
@@ -134,6 +134,18 @@ const AuthForm = () => {
                                 </div>
                             )}
 
+                            {!isLogin && (
+                                <label className="block space-y-1.5">
+                                    <span className="text-[10px] uppercase tracking-widest text-slate-400 font-black ml-1">
+                                        {formData.role} enrollment code
+                                    </span>
+                                    <input required type="password" name="enrollment_code" autoComplete="off"
+                                        value={formData.enrollment_code} onChange={handleChange}
+                                        placeholder="Code supplied by your department"
+                                        className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500" />
+                                </label>
+                            )}
+
                             {/* Email Row */}
                             <div className="space-y-1.5 w-full">
                                 <label className="text-[10px] uppercase tracking-widest text-slate-400 font-black ml-1">Email Address</label>
@@ -158,9 +170,9 @@ const AuthForm = () => {
                                 <div className="space-y-1.5">
                                     <div className="flex justify-between items-center px-1">
                                         <label className="text-[10px] uppercase tracking-widest text-slate-400 font-black">Password</label>
-                                        {isLogin && <button type="button" className="text-[10px] text-cyan-600 font-bold hover:underline">Forgot?</button>}
                                     </div>
-                                    <input name="password" type="password" required value={formData.password} onChange={handleChange}
+                                    <input name="password" type="password" required minLength={isLogin ? undefined : 8}
+                                        autoComplete={isLogin ? "current-password" : "new-password"} value={formData.password} onChange={handleChange}
                                         placeholder="••••••••"
                                         className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-slate-900 text-sm outline-none focus:ring-2 focus:ring-cyan-500/20 focus:border-cyan-500 transition-all" />
                                 </div>
@@ -174,7 +186,11 @@ const AuthForm = () => {
 
                         <p className="text-center text-sm text-slate-500 mt-10 font-medium">
                             {isLogin ? "Need access?" : "Already a user?"}{' '}
-                            <button type="button" onClick={() => setIsLogin(!isLogin)} className="text-cyan-600 font-bold hover:underline ml-1">
+                            <button type="button" onClick={() => {
+                                setMessage('');
+                                setFormData(prev => ({ ...prev, password: '', enrollment_code: '' }));
+                                setIsLogin(!isLogin);
+                            }} className="text-cyan-600 font-bold hover:underline ml-1">
                                 {isLogin ? 'Create an account' : 'Sign in here'}
                             </button>
                         </p>

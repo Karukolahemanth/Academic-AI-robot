@@ -64,3 +64,19 @@ body {
 }
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+@media print {
+  .proctor-shell { display: none !important; }
+  body:has(.academic-report) > :not(.academic-report) { display: none !important; }
+  body:has(.academic-report) { background: white; }
+  .academic-report { display: block; color: #172033; font: 10pt/1.45 system-ui, sans-serif; }
+  .academic-report header { border-bottom: 2px solid #3345a8; padding-bottom: 10pt; }
+  .academic-report h1 { font-size: 20pt; font-weight: 700; }
+  .academic-report h2 { font-size: 13pt; margin: 6pt 0; }
+  .academic-report .report-section { margin-top: 14pt; }
+  .academic-report h4 { break-after: avoid; color: #233785; }
+  .academic-report .overflow-x-auto { overflow: visible; }
+  .academic-report tr { break-inside: avoid; }
+  .academic-report th, .academic-report td { padding: 4pt; border-bottom: 1px solid #ccd3dd; overflow-wrap: anywhere; }
+  .academic-report thead { background: #eef1fa !important; display: table-header-group; }
+}

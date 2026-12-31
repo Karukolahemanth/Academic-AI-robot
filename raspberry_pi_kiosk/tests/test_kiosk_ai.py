@@ -1,8 +1,10 @@
+import json
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -11,47 +13,20 @@ from session_manager import ConversationSessionManager
 from rag_engine import AcademicRAGEngine
 
 
-class FakeGeminiResponse:
-    def __init__(self, text: str):
-        self.text = text
-
-
-class FakeGeminiChat:
-    """Simulates a stateful Gemini chat session that tracks turns and resolves pronouns."""
-
-    def __init__(self):
-        self.history = []
-
-    def send_message(self, prompt: str):
-        self.history.append({"role": "user", "text": prompt})
-        low = prompt.lower()
-        if "hod of cse" in low:
-            reply = "The HOD of CSE is Dr. Kumar."
-        elif "when is he available" in low and any(
-            "hod of cse" in m["text"].lower() or "dr. kumar" in m["text"].lower()
-            for m in self.history
-        ):
-            reply = "Dr. Kumar (CSE HOD) is available today from 10 AM to 4 PM."
-        elif "where is his office" in low and any(
-            "dr. kumar" in m["text"].lower() or "hod of cse" in m["text"].lower()
-            for m in self.history
-        ):
-            reply = "His office is in the CSE Block, Room 201."
-        else:
-            reply = "How can I assist you further?"
-        self.history.append({"role": "model", "text": reply})
-        return FakeGeminiResponse(reply)
-
-
 class TestMultiTurnKioskAI(unittest.TestCase):
     def setUp(self):
+        env = patch.dict(os.environ, GEMINI_API_KEY="", KIOSK_VECTOR_SEARCH="false",
+                         KIOSK_PUBLIC_FILES="dept.txt,extra.md")
+        env.start()
+        self.addCleanup(env.stop)
         self.tmp_dir = Path(tempfile.mkdtemp())
         self.kb_dir = self.tmp_dir / "kb"
         self.kb_dir.mkdir()
         (self.kb_dir / "dept.txt").write_text(
             "Fee payments are handled at Accounts Office (Admin Block, Ground Floor).\n\n"
             "Bonafide certificates are issued at Academic Cell (Room 104).\n\n"
-            "Minimum required attendance is 75% per semester.",
+            "Minimum required attendance is 75% per semester.\n\n"
+            "The HOD of CSE is Dr. Kumar. The HOD office is in Room 201.",
             encoding="utf-8",
         )
         self.persist_dir = self.tmp_dir / "chroma"
@@ -73,7 +48,7 @@ class TestMultiTurnKioskAI(unittest.TestCase):
             session_manager=mgr,
         )
         fake_model = MagicMock()
-        fake_model.start_chat.side_effect = lambda **_: FakeGeminiChat()
+        fake_model.models.generate_content.return_value.text = '{"passages":[1]}'
         engine.model = fake_model
         return engine
 
@@ -85,10 +60,14 @@ class TestMultiTurnKioskAI(unittest.TestCase):
         self.assertIn("Dr. Kumar", r1)
 
         r2 = engine.chat("When is he available?", session_id=sid)
-        self.assertIn("Dr. Kumar", r2)
+        self.assertIn("HOD is available", r2)
+        self.api_mock.get_hod_status.assert_called_once()
 
         r3 = engine.chat("Where is his office?", session_id=sid)
         self.assertIn("Room 201", r3)
+        payload = json.loads(engine.model.models.generate_content.call_args.kwargs["contents"])
+        self.assertEqual(payload["prior_topic"], "HOD")
+        self.assertEqual(payload["question"], "Where is his office?")
 
     def test_04_conversation_memory_retention_and_bound(self):
         mgr = ConversationSessionManager(max_history_messages=4)
@@ -115,6 +94,7 @@ class TestMultiTurnKioskAI(unittest.TestCase):
         engine.chat("Who is the HOD of CSE?", session_id=visitor_a)
         reply_b = engine.chat("When is he available?", session_id=visitor_b)
         self.assertNotIn("Dr. Kumar", reply_b)
+        self.api_mock.get_hod_status.assert_not_called()
 
     def test_07_rag_retrieval_and_incremental_update(self):
         engine = self._make_engine_with_fake_model()
@@ -146,13 +126,13 @@ class TestMultiTurnKioskAI(unittest.TestCase):
         engine = self._make_engine_with_fake_model()
         sid = engine.new_session()
 
-        failing_chat = MagicMock()
-        failing_chat.send_message.side_effect = RuntimeError("429 Quota exceeded key=SECRET")
-        engine.model.start_chat.side_effect = lambda **_: failing_chat
-
-        reply = engine.chat("Hello", session_id=sid)
-        self.assertIn("rate limit", reply.lower())
-        self.assertNotIn("SECRET", reply)
+        for message, reason in (("429 quota", "rate limit"), ("network failure", "network issue"),
+                                ("deadline exceeded", "AI timeout")):
+            engine.model.models.generate_content.side_effect = RuntimeError(message + " key=SECRET")
+            reply = engine.chat("Where do I pay fees?", session_id=sid)
+            self.assertIn("Accounts Office", reply)
+            self.assertIn(reason, engine.source_for(sid))
+            self.assertNotIn("SECRET", reply + engine.source_for(sid))
 
     def test_10_voice_and_text_share_same_memory(self):
         engine = self._make_engine_with_fake_model()

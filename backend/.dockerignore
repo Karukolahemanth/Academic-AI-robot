@@ -1,0 +1,11 @@
+.env
+.env.*
+__pycache__/
+*.pyc
+venv/
+.venv/
+*.key
+*.pem
+*.pfx
+tests/
+*.log

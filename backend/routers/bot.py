@@ -9,70 +9,90 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Dict, Optional, Tuple
+from threading import Lock
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from sqlalchemy.orm import Session, joinedload
+from pydantic import BaseModel, ConfigDict, Field
+from auth import office_hod_id
+from limits import limit, public_limit
+from sqlalchemy.orm import Session
 
 from database import get_db
+from routers.academics import recorded_number
+from routers.office import availability_data, ticket_summary
 from models.models import (
     HODAvailability,
     StudentCore,
+    StudentAttendance,
     StudentPersonalInfo,
     VisitLog,
 )
 
-router = APIRouter(prefix="/api/bot", tags=["Kiosk Bot"])
+router = APIRouter(prefix="/api/bot", tags=["Kiosk Bot"], dependencies=[Depends(public_limit)])
 
-OTP_TTL_SECONDS = 300  # 5 minutes
+OTP_TTL_SECONDS = 300
 MAX_OTP_ATTEMPTS = 5
-# In-memory OTP store keyed by (roll_number, normalized_10_digit_phone)
-_otp_store: Dict[Tuple[str, str], dict] = {}
+_lock = Lock()
+_otp_store = {}
+_visit_grants = {}
+_receipts = {}
+RECEIPT_IDLE_SECONDS = 120
 
 
 class VisitCreate(BaseModel):
-    role: str
-    name: str
-    contact: str
-    student_id: Optional[str] = None
-    purpose: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+    role: Literal["Parent", "Student", "Faculty", "Guest", "Alumni"]
+    name: str = Field(min_length=1, max_length=100)
+    contact: str = Field(min_length=1, max_length=50)
+    student_id: str | None = Field(None, max_length=20)
+    purpose: str = Field(min_length=1, max_length=1000)
+    verification_token: str | None = Field(None, max_length=100)
 
 
 class OTPRequest(BaseModel):
-    roll_number: str
-    parent_phone: str
-    visitor_role: str = "Parent"
+    model_config = ConfigDict(str_strip_whitespace=True)
+    roll_number: str = Field(min_length=1, max_length=20)
+    parent_phone: str = Field(min_length=1, max_length=50)
+    visitor_role: Literal["Parent", "Student", "auto"] = "Parent"
+    purpose: Literal["checkin", "records"] = "records"
 
 
-class OTPVerify(BaseModel):
-    roll_number: str
-    parent_phone: str
-    otp: str
-    visitor_role: str = "Parent"
+class OTPVerify(OTPRequest):
+    otp: str = Field(pattern=r"^[0-9]{6}$")
 
 
 def _normalize_phone(phone: Optional[str]) -> str:
-    """Extract digits and keep the last 10 digits for consistent matching."""
-    if not phone:
-        return ""
-    digits = re.sub(r"\D", "", str(phone))
-    return digits[-10:] if len(digits) >= 10 else digits
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) == 12 and digits.startswith("91"):
+        return digits[2:]
+    return digits if len(digits) == 10 else ""
 
 
-def _hash_otp(otp: str) -> str:
-    return hashlib.sha256(otp.encode("utf-8")).hexdigest()
+def _registered_student(db, roll, phone, role):
+    student = db.query(StudentCore).filter_by(roll_number=roll).first()
+    if student and phone:
+        rows = db.query(StudentPersonalInfo).filter_by(student_id=student.student_id).limit(2).all()
+        if len(rows) == 1:
+            p = rows[0]
+            if role in ("Student", "auto") and phone == _normalize_phone(p.phone_number):
+                return student, "Student"
+            if role in ("Parent", "auto"):
+                for label, number in (("Father", p.father_phone), ("Mother", p.mother_phone)):
+                    if phone == _normalize_phone(number):
+                        return student, label
+    raise HTTPException(403, "Unable to verify the supplied details.")
 
 
-def _send_sms(phone_10: str, otp: str, student_name: str) -> Tuple[str, Optional[str]]:
-    """
-    Send OTP via Twilio or Fast2SMS if configured in environment variables.
-    Falls back to simulation mode for local/offline testing.
-    """
-    message = (
-        f"AcademicFlow-AI Kiosk: Your OTP to access {student_name}'s academic "
-        f"details is {otp}. Valid for 5 minutes. Do not share."
-    )
+def _expire():
+    now = time.monotonic()
+    for store in (_otp_store, _visit_grants, _receipts):
+        for key in [k for k, record in store.items() if record["expires_at"] <= now]:
+            del store[key]
+
+
+def _send_sms(phone_10: str, otp: str) -> bool:
+    message = f"AcademicFlow verification code {otp}. Valid for 5 minutes. Do not share."
 
     twilio_sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     twilio_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
@@ -92,11 +112,11 @@ def _send_sms(phone_10: str, otp: str, student_name: str) -> Tuple[str, Optional
         }
         req = urllib.request.Request(url, data=data, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 if 200 <= resp.status < 300:
-                    return "twilio", None
-        except urllib.error.URLError as exc:
-            return "error", f"Twilio SMS failed: {exc}"
+                    return True
+        except urllib.error.URLError:
+            return False
 
     fast2sms_key = os.getenv("FAST2SMS_API_KEY", "").strip()
     if fast2sms_key:
@@ -116,61 +136,40 @@ def _send_sms(phone_10: str, otp: str, student_name: str) -> Tuple[str, Optional
         }
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            with urllib.request.urlopen(req, timeout=6) as resp:
                 if 200 <= resp.status < 300:
-                    return "fast2sms", None
-        except urllib.error.URLError as exc:
-            return "error", f"Fast2SMS failed: {exc}"
+                    return True
+        except urllib.error.URLError:
+            return False
 
-    print(f"[OTP SIMULATION] To: {phone_10} | Student: {student_name} | OTP: {otp}")
-    return "simulation", None
+    return False
 
 
 # ── GET /api/bot/status — HOD availability for the kiosk ─────────────────────
 @router.get("/status")
-def get_kiosk_status(db: Session = Depends(get_db)):
-    availability = db.query(HODAvailability).filter(HODAvailability.hod_id == 2).first()
-    if not availability:
-        return {
-            "is_available": False,
-            "status_message": "Status unavailable",
-            "estimated_return_time": None,
-        }
-    return {
-        "is_available": availability.is_available,
-        "status_message": availability.status_message,
-        "estimated_return_time": availability.estimated_return_time,
-    }
+def get_kiosk_status(db: Session = Depends(get_db), office_id: int = Depends(office_hod_id)):
+    availability = db.query(HODAvailability).filter(HODAvailability.hod_id == office_id).first()
+    return availability_data(availability)
 
 
 # ── POST /api/bot/log-visit — Raspberry Pi kiosk submits visitor ──────────────
 @router.post("/log-visit", status_code=201)
-def log_visit(payload: VisitCreate, db: Session = Depends(get_db)):
-    if not all([payload.role, payload.name, payload.contact, payload.purpose]):
-        raise HTTPException(
-            status_code=400, detail="Role, Name, Contact, and Purpose are required."
-        )
-
+def log_visit(payload: VisitCreate, db: Session = Depends(get_db), office_id: int = Depends(office_hod_id)):
     related_student_db_id = None
-    normalized = payload.role.lower()
-    if normalized in ("parent", "student"):
-        if not payload.student_id:
-            raise HTTPException(
-                status_code=400,
-                detail="Student Roll Number is required for Parents and Students.",
-            )
-        student_roll = str(payload.student_id).strip().upper()
-        student = (
-            db.query(StudentCore).filter(StudentCore.roll_number == student_roll).first()
-        )
-        if not student:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Student with roll number '{student_roll}' not found.",
-            )
+    if payload.role in ("Parent", "Student"):
+        if not payload.verification_token or not payload.student_id:
+            raise HTTPException(403, "Verify the registered mobile before checking in.")
+        phone = _normalize_phone(payload.contact)
+        student, relation = _registered_student(db, payload.student_id.upper(), phone, payload.role)
+        with _lock:
+            _expire()
+            grant = _visit_grants.get(payload.verification_token)
+            if not grant or grant["identity"] != (student.student_id, phone, payload.role, relation):
+                raise HTTPException(403, "Verify the registered mobile again.")
+            del _visit_grants[payload.verification_token]
         related_student_db_id = student.student_id
 
-    hod_status = db.query(HODAvailability).filter(HODAvailability.hod_id == 2).first()
+    hod_status = db.query(HODAvailability).filter(HODAvailability.hod_id == office_id).first()
 
     visit = VisitLog(
         visitor_name=payload.name,
@@ -185,186 +184,113 @@ def log_visit(payload: VisitCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(visit)
 
+    receipt = secrets.token_urlsafe(32)
+    with _lock:
+        _expire()
+        _receipts[receipt] = {"visit_id": visit.visit_id, "office": office_id,
+                              "expires_at": time.monotonic() + RECEIPT_IDLE_SECONDS}
+    status = availability_data(hod_status)
     return {
         "message": "Visit logged successfully",
-        "hod_available": hod_status.is_available if hod_status else False,
-        "status_message": (
-            hod_status.status_message if hod_status else "Currently unavailable"
-        ),
-        "estimated_return_time": (
-            hod_status.estimated_return_time if hod_status else None
-        ),
-        "visit_id": visit.visit_id,
+        "hod_available": status["is_available"],
+        "status_message": status["status_message"],
+        "estimated_return_time": status["estimated_return_time"],
+        "receipt": receipt,
+        **ticket_summary(db, visit),
     }
 
 
-# ── POST /api/bot/request-otp — Send OTP to verified parent or student mobile ─
+class ReceiptRequest(BaseModel):
+    receipt: str = Field(min_length=32, max_length=100)
+
+
+@router.post("/visit-status")
+def visit_status(payload: ReceiptRequest, db: Session = Depends(get_db),
+                 office_id: int = Depends(office_hod_id)):
+    # Keep the short-lived receipt in the body and return no private visit fields.
+    with _lock:
+        _expire()
+        receipt = _receipts.get(payload.receipt)
+        if not receipt or receipt["office"] != office_id:
+            raise HTTPException(404, "Receipt unavailable.")
+        receipt["expires_at"] = time.monotonic() + RECEIPT_IDLE_SECONDS
+        visit_id = receipt["visit_id"]
+    visit = db.get(VisitLog, visit_id)
+    if not visit:
+        raise HTTPException(404, "Receipt unavailable.")
+    return ticket_summary(db, visit)
+
+
 @router.post("/request-otp")
 def request_parent_otp(payload: OTPRequest, db: Session = Depends(get_db)):
-    roll = payload.roll_number.strip().upper()
-    entered_phone = _normalize_phone(payload.parent_phone)
-    role_key = payload.visitor_role.strip().lower()
-    is_student = role_key == "student"
-
-    if not roll or len(entered_phone) < 10:
-        who = "Student" if is_student else "Parent"
-        raise HTTPException(
-            status_code=400,
-            detail=f"Valid Student Roll Number and 10-digit {who} Mobile Number are required.",
-        )
-
-    student = db.query(StudentCore).filter(StudentCore.roll_number == roll).first()
-    if not student:
-        raise HTTPException(status_code=404, detail=f"Student '{roll}' not found.")
-
-    personal_rows = (
-        db.query(StudentPersonalInfo)
-        .filter(StudentPersonalInfo.student_id == student.student_id)
-        .all()
-    )
-    if not personal_rows:
-        raise HTTPException(
-            status_code=404,
-            detail="Contact details are not registered for this student.",
-        )
-
-    student_phones = {_normalize_phone(p.phone_number) for p in personal_rows if _normalize_phone(p.phone_number)}
-    father_phones = {_normalize_phone(p.father_phone) for p in personal_rows if _normalize_phone(p.father_phone)}
-    mother_phones = {_normalize_phone(p.mother_phone) for p in personal_rows if _normalize_phone(p.mother_phone)}
-
-    if is_student:
-        if entered_phone in student_phones:
-            relation_label = "Student"
-        else:
-            raise HTTPException(
-                status_code=403,
-                detail="Mobile number does not match the registered Student mobile number.",
-            )
-    elif role_key == "auto":
-        if entered_phone in student_phones:
-            relation_label = "Student"
-        elif entered_phone in father_phones:
-            relation_label = "Father"
-        elif entered_phone in mother_phones:
-            relation_label = "Mother"
-        else:
-            raise HTTPException(
-                status_code=403,
-                detail="Mobile number does not match the registered Student or Parent number.",
-            )
-    else:
-        if entered_phone in father_phones:
-            relation_label = "Father"
-        elif entered_phone in mother_phones:
-            relation_label = "Mother"
-        else:
-            raise HTTPException(
-                status_code=403,
-                detail="Mobile number does not match the registered Father or Mother number.",
-            )
-
+    roll = payload.roll_number.upper()
+    phone = _normalize_phone(payload.parent_phone)
+    student, relation = _registered_student(db, roll, phone, payload.visitor_role)
+    limit(("sms", phone), 3, 300)
+    key = (roll, phone, payload.visitor_role, payload.purpose)
     otp = f"{secrets.randbelow(900000) + 100000}"
-    _otp_store[(roll, entered_phone, role_key)] = {
-        "otp_hash": _hash_otp(otp),
-        "expires_at": time.time() + OTP_TTL_SECONDS,
-        "attempts": 0,
-        "parent_relation": relation_label,
-    }
-
-    sms_mode, sms_err = _send_sms(entered_phone, otp, student.full_name)
-    if sms_mode == "error":
-        raise HTTPException(status_code=502, detail=sms_err)
-
-    masked_phone = f"******{entered_phone[-4:]}"
-    response = {
-        "message": f"OTP sent to {relation_label}'s registered mobile ({masked_phone}).",
-        "masked_phone": masked_phone,
-        "parent_relation": relation_label,
-        "expires_in_seconds": OTP_TTL_SECONDS,
-        "sms_mode": sms_mode,
-    }
-    if sms_mode == "simulation" and os.getenv("OTP_DEV_MODE", "true").lower() == "true":
-        response["dev_otp"] = otp
-    return response
+    with _lock:
+        _expire()
+        _otp_store.pop(key, None)
+    try:
+        delivered = _send_sms(phone, otp)
+    except (OSError, ValueError):
+        delivered = False
+    if not delivered:
+        raise HTTPException(503, "SMS is unavailable. Please contact the office.")
+    with _lock:
+        _otp_store[key] = {
+            "otp_hash": hashlib.sha256(otp.encode()).digest(),
+            "expires_at": time.monotonic() + OTP_TTL_SECONDS, "attempts": 0,
+            "student_id": student.student_id, "relation": relation,
+        }
+    return {"message": "A code was sent to the registered mobile.",
+            "masked_phone": f"******{phone[-4:]}", "expires_in_seconds": OTP_TTL_SECONDS}
 
 
-# ── POST /api/bot/verify-otp — Verify OTP and return student marks/attendance ─
 @router.post("/verify-otp")
 def verify_parent_otp(payload: OTPVerify, db: Session = Depends(get_db)):
-    roll = payload.roll_number.strip().upper()
-    entered_phone = _normalize_phone(payload.parent_phone)
-    role_key = payload.visitor_role.strip().lower()
-    otp = payload.otp.strip()
+    roll = payload.roll_number.upper()
+    phone = _normalize_phone(payload.parent_phone)
+    key = (roll, phone, payload.visitor_role, payload.purpose)
+    with _lock:
+        _expire()
+        record = _otp_store.get(key)
+        if not record:
+            raise HTTPException(400, "Request a new verification code.")
+        if not hmac.compare_digest(record["otp_hash"], hashlib.sha256(payload.otp.encode()).digest()):
+            record["attempts"] += 1
+            if record["attempts"] >= MAX_OTP_ATTEMPTS:
+                del _otp_store[key]
+                raise HTTPException(429, "Request a new verification code.")
+            raise HTTPException(401, "Invalid verification code.")
+        del _otp_store[key]
+    student, relation = _registered_student(db, roll, phone, payload.visitor_role)
+    if student.student_id != record["student_id"] or relation != record["relation"]:
+        raise HTTPException(403, "Contact information changed. Verify again.")
+    if payload.purpose == "checkin":
+        token = secrets.token_urlsafe(32)
+        with _lock:
+            _visit_grants[token] = {
+                "identity": (student.student_id, phone, payload.visitor_role, relation),
+                "expires_at": time.monotonic() + OTP_TTL_SECONDS,
+            }
+        return {"verified": True, "verification_token": token}
 
-    key = (roll, entered_phone, role_key)
-    record = _otp_store.get(key)
-    if not record:
-        raise HTTPException(
-            status_code=400, detail="No active OTP found. Please request a new OTP."
-        )
-
-    if time.time() > record["expires_at"]:
-        _otp_store.pop(key, None)
-        raise HTTPException(
-            status_code=400, detail="OTP has expired. Please request a new OTP."
-        )
-
-    if record["attempts"] >= MAX_OTP_ATTEMPTS:
-        _otp_store.pop(key, None)
-        raise HTTPException(
-            status_code=429,
-            detail="Too many failed OTP attempts. Please request a new OTP.",
-        )
-
-    if not hmac.compare_digest(record["otp_hash"], _hash_otp(otp)):
-        record["attempts"] += 1
-        remaining = MAX_OTP_ATTEMPTS - record["attempts"]
-        raise HTTPException(
-            status_code=401,
-            detail=f"Invalid OTP. {remaining} attempt(s) remaining.",
-        )
-
-    # Single-use: remove OTP after successful verification
-    _otp_store.pop(key, None)
-
-    student = (
-        db.query(StudentCore)
-        .options(
-            joinedload(StudentCore.academic_scores),
-            joinedload(StudentCore.semester_summaries),
-            joinedload(StudentCore.attendances),
-            joinedload(StudentCore.midterm_scores),
-            joinedload(StudentCore.lab_exams),
-        )
-        .filter(StudentCore.roll_number == roll)
-        .first()
-    )
-    if not student:
-        raise HTTPException(status_code=404, detail="Student record not found.")
-
-    attendances = sorted(student.attendances, key=lambda a: a.id, reverse=True)
-    latest_att = attendances[0].attendance_percentage if attendances else None
-
-    summaries = sorted(student.semester_summaries, key=lambda sm: sm.semester)
-    latest_summary = summaries[-1] if summaries else None
-
-    scores = sorted(
-        student.academic_scores, key=lambda sc: (sc.semester or 0, sc.subject_code or "")
-    )
-    if latest_summary:
-        cgpa = float(latest_summary.cgpa) if latest_summary.cgpa is not None else None
-        sgpa = float(latest_summary.sgpa) if latest_summary.sgpa is not None else None
-    elif scores:
-        pts = [float(sc.grade_points or 0) for sc in scores]
-        cgpa = round(sum(pts) / len(pts), 2)
-        sgpa = cgpa
-    else:
-        cgpa = None
-        sgpa = None
+    # Use the verified student. Loading each collection separately avoids multiplying
+    # all subject, attendance, semester, midterm and lab rows in one join.
+    attendances = (db.query(StudentAttendance).filter_by(student_id=student.student_id)
+                   .order_by(StudentAttendance.semester.desc(), StudentAttendance.createdAt.desc(),
+                             StudentAttendance.id.desc()).limit(6).all())
+    latest_att = recorded_number(attendances[0].attendance_percentage, 100) if attendances else None
+    summaries = sorted(student.semester_summaries, key=lambda sm: (sm.semester or 0, sm.id))
+    scores = sorted(student.academic_scores, key=lambda sc: (sc.semester or 0, sc.subject_code or ""))
+    sgpa = recorded_number(summaries[-1].sgpa, 10) if summaries else None
+    cgpa = recorded_number(summaries[-1].cgpa, 10) if summaries else None
 
     return {
         "verified": True,
-        "parent_relation": record["parent_relation"],
+        "parent_relation": relation,
         "student": {
             "roll_number": student.roll_number,
             "full_name": student.full_name,
@@ -378,9 +304,9 @@ def verify_parent_otp(payload: OTPVerify, db: Session = Depends(get_db)):
                 {
                     "semester": a.semester,
                     "month": a.month,
-                    "attendance_percentage": a.attendance_percentage,
+                    "attendance_percentage": recorded_number(a.attendance_percentage, 100),
                 }
-                for a in attendances[:6]
+                for a in attendances
             ],
         },
         "academics": {
@@ -389,8 +315,8 @@ def verify_parent_otp(payload: OTPVerify, db: Session = Depends(get_db)):
             "semester_summaries": [
                 {
                     "semester": sm.semester,
-                    "sgpa": float(sm.sgpa) if sm.sgpa is not None else None,
-                    "cgpa": float(sm.cgpa) if sm.cgpa is not None else None,
+                    "sgpa": recorded_number(sm.sgpa, 10),
+                    "cgpa": recorded_number(sm.cgpa, 10),
                 }
                 for sm in summaries
             ],
@@ -400,9 +326,7 @@ def verify_parent_otp(payload: OTPVerify, db: Session = Depends(get_db)):
                     "subject_code": sc.subject_code,
                     "subject_name": sc.subject_name,
                     "internal_marks": sc.internal_marks,
-                    "grade_points": (
-                        float(sc.grade_points) if sc.grade_points is not None else None
-                    ),
+                    "grade_points": recorded_number(sc.grade_points, 10),
                 }
                 for sc in scores
             ],

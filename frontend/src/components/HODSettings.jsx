@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import axios from "axios";
+import { useAuth } from "../authContext";
 import { User, Mail, Phone, Briefcase, Building, Edit3, Save, Lock, Loader, ArrowLeft } from "lucide-react";
 
 const HODSettings = () => {
@@ -7,12 +8,12 @@ const HODSettings = () => {
   const [editMode, setEditMode] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const token = localStorage.getItem("token");
+  const { token, logout } = useAuth();
 
   useEffect(() => {
     const fetchProfile = async () => {
       try {
-        const res = await axios.get("http://localhost:5000/api/hod/profile", {
+        const res = await axios.get("/api/hod/profile", {
           headers: { Authorization: `Bearer ${token}` },
         });
         setProfile({
@@ -40,14 +41,18 @@ const HODSettings = () => {
   const handleSave = async () => {
     setSaving(true);
     try {
-      await axios.put("http://localhost:5000/api/hod/profile", profile, {
+      await axios.put("/api/hod/profile", profile, {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (profile.password) {
+        logout();
+        return;
+      }
       alert("Profile updated successfully ✅");
       setEditMode(false);
     } catch (err) {
       console.error("Update failed:", err.message);
-      alert("Failed to update profile ❌");
+      alert(err.response?.data?.detail || "Failed to update profile");
     } finally {
       setSaving(false);
     }

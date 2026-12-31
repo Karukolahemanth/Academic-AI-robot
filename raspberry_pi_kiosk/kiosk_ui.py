@@ -9,7 +9,8 @@ import customtkinter as ctk
 from api_client import KioskAPIClient
 from rag_engine import AcademicRAGEngine
 from voice_engine import VoiceEngine
-from ui.theme import BG_DARK
+from ui.theme import BG_DARK, IST
+from ui.touch import TouchKeyboard
 from ui.home_screen import HomeScreen
 from ui.ai_screen import AIAssistantScreen
 from ui.checkin_screen import VisitorCheckInScreen
@@ -43,6 +44,7 @@ class AcademicKioskApp(ctk.CTk):
         )
         self.voice = VoiceEngine()
 
+        self._poll_inflight = False
         self._status_ok = False
         self._hod_status = {
             "is_available": False,
@@ -76,7 +78,9 @@ class AcademicKioskApp(ctk.CTk):
             ),
             "ai": AIAssistantScreen(
                 self,
+                api=self.api,
                 rag=self.rag,
+                on_checkin=lambda: self.navigate_to("checkin", push_history=False),
                 voice=self.voice,
                 on_home=self.go_home,
                 on_back=self.go_back,
@@ -94,6 +98,7 @@ class AcademicKioskApp(ctk.CTk):
                 self,
                 dept_name=self.dept_name,
                 on_refresh=self.refresh_hod_now,
+                on_checkin=lambda: self.navigate_to("checkin", push_history=False),
                 on_home=self.go_home,
                 on_back=self.go_back,
             ),
@@ -105,6 +110,9 @@ class AcademicKioskApp(ctk.CTk):
             ),
         }
 
+        self.keyboard = TouchKeyboard(self)
+        self.idle_notice = ctk.CTkButton(self, height=60, width=340, command=self.record_activity,
+                                         font=ctk.CTkFont(size=17, weight="bold"))
         self.navigate_to("home", push_history=False)
         self._poll_hod_status()
         self._tick_clock()
@@ -113,7 +121,15 @@ class AcademicKioskApp(ctk.CTk):
     # ── Navigation ────────────────────────────────────────────────────────────
     def navigate_to(self, name: str, push_history: bool = True):
         self.record_activity()
-        if push_history and self._current_screen != name:
+        if name != self._current_screen:
+            self.keyboard.dismiss()
+            if self._current_screen == "ai" or name == "home":
+                self.screens["ai"].new_conversation()
+            if self._current_screen == "checkin" or name == "home":
+                self.screens["checkin"].reset_wizard()
+        if name == "home":
+            self._history.clear()
+        elif push_history and self._current_screen != name:
             self._history.append(self._current_screen)
 
         for key, frame in self.screens.items():
@@ -138,29 +154,38 @@ class AcademicKioskApp(ctk.CTk):
 
     def _start_voice_from_home(self):
         self.navigate_to("ai")
-        self.after(200, self.screens["ai"].start_listening)
+        self.screens["ai"].start_listening()
 
     # ── Idle Timeout ──────────────────────────────────────────────────────────
     def record_activity(self):
+        if hasattr(self, 'idle_notice'):
+            self.idle_notice.place_forget()
         self._last_activity = time.monotonic()
 
     def _check_idle_timeout(self):
         if self._current_screen != "home":
             elapsed = time.monotonic() - self._last_activity
             if elapsed >= IDLE_TIMEOUT_SECONDS:
-                # Clear sensitive student/visitor data and return home
-                self.screens["ai"].new_conversation()
-                self.screens["checkin"].reset_wizard()
                 self.go_home()
-        self.after(5000, self._check_idle_timeout)
+            elif elapsed >= max(1, IDLE_TIMEOUT_SECONDS - 15):
+                seconds = IDLE_TIMEOUT_SECONDS - int(elapsed)
+                self.idle_notice.configure(text=f"Clearing in {seconds}s · Tap to continue")
+                self.idle_notice.place(relx=0.5, rely=0.5, anchor="center")
+                self.idle_notice.lift()
+        self.after(1000, self._check_idle_timeout)
 
     # ── Live HOD Status & Clock ───────────────────────────────────────────────
     def refresh_hod_now(self):
         self.record_activity()
-        threading.Thread(target=self._fetch_hod_worker, daemon=True).start()
+        self._request_status()
+
+    def _request_status(self):
+        if not self._poll_inflight:
+            self._poll_inflight = True
+            threading.Thread(target=self._fetch_hod_worker, daemon=True).start()
 
     def _poll_hod_status(self):
-        threading.Thread(target=self._fetch_hod_worker, daemon=True).start()
+        self._request_status()
         self.after(10000, self._poll_hod_status)
 
     def _fetch_hod_worker(self):
@@ -168,8 +193,11 @@ class AcademicKioskApp(ctk.CTk):
         self.after(0, lambda: self._apply_hod_status(res))
 
     def _apply_hod_status(self, res: dict):
+        self._poll_inflight = False
         self._status_ok = bool(res.get("ok"))
-        self._hod_status = res.get("data", {})
+        self._hod_status = dict(res.get("data", {}))
+        if self._status_ok:
+            self._hod_status["checked_at"] = datetime.now(IST).strftime("%I:%M:%S %p IST")
         self._broadcast_status()
 
     def _tick_clock(self):
@@ -177,7 +205,7 @@ class AcademicKioskApp(ctk.CTk):
         self.after(15000, self._tick_clock)
 
     def _broadcast_status(self):
-        clock_text = datetime.now().strftime("%d %b %Y  |  %I:%M %p")
+        clock_text = datetime.now(IST).strftime("%d %b  ·  %I:%M %p IST")
         screen = self.screens.get(self._current_screen)
         if screen and hasattr(screen, "update_status"):
             screen.update_status(self._status_ok, self._hod_status, clock_text)

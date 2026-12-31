@@ -1,144 +1,104 @@
-import React, { useEffect, useState } from 'react';
-import axios from 'axios';
-import { useAuth } from '../App.jsx';
-import { Trash2, Edit, Plus, LayoutList, Calendar, Flag } from 'lucide-react';
+import { useCallback, useEffect, useState } from "react";
+import axios from "axios";
+import { ListChecks, Pencil, Trash2 } from "lucide-react";
+import { useAuth } from "../authContext";
+import { dueLabel, officeDay } from "../office";
 
-const API_URL = 'http://localhost:5000/api/todo';
+const url = "/api/todo";
+const blank = { title: "", priority: "medium", due_date: "" };
 
-const HODToDoList = () => {
+export default function HODToDoList() {
   const { token } = useAuth();
-  const [tasks, setTasks] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [newTask, setNewTask] = useState({ title: '', priority: 'medium', due_date: '' });
-  const [editingId, setEditingId] = useState(null);
-
-  const fetchTasks = async () => {
-    if (!token) return;
-    setLoading(true);
+  const [tasks, setTasks] = useState(null);
+  const [form, setForm] = useState(blank);
+  const [editId, setEditId] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [today, setToday] = useState(officeDay);
+  const load = useCallback(async () => {
     try {
-      const { data } = await axios.get(API_URL, { headers: { Authorization: `Bearer ${token}` } });
+      const { data } = await axios.get(url, { headers: { Authorization: "Bearer " + token } });
       setTasks(data);
-    } catch (err) { console.error(err); } finally { setLoading(false); }
-  };
+      setError("");
+    } catch {
+      setError("Unable to load tasks.");
+    }
+  }, [token]);
+  useEffect(() => {
+    load();
+    const tick = setInterval(() => setToday(officeDay()), 60000);
+    return () => clearInterval(tick);
+  }, [load]);
 
-  useEffect(() => { fetchTasks(); }, [token]);
-
-  const handleSave = async () => {
-    if (!newTask.title) return;
+  function reset() {
+    setForm(blank);
+    setEditId(null);
+  }
+  async function change(method, id, data, resetEditor = false) {
+    if (busy) return;
+    setBusy(true);
     try {
-      if (editingId) {
-        await axios.put(`${API_URL}/${editingId}`, newTask, { headers: { Authorization: `Bearer ${token}` } });
-      } else {
-        await axios.post(API_URL, newTask, { headers: { Authorization: `Bearer ${token}` } });
-      }
-      setNewTask({ title: '', priority: 'medium', due_date: '' });
-      setEditingId(null);
-      fetchTasks();
-    } catch (err) { console.error(err); }
-  };
-
-  const handleDelete = async (id) => {
-    try {
-      await axios.delete(`${API_URL}/${id}`, { headers: { Authorization: `Bearer ${token}` } });
-      fetchTasks();
-    } catch (err) { console.error(err); }
-  };
-
-  const handleEdit = (task) => {
-    setEditingId(task.task_id);
-    setNewTask({ title: task.title, priority: task.priority, due_date: task.due_date ? task.due_date.split('T')[0] : '' });
-  };
-
+      await axios({ method, url: id ? url + "/" + id : url, data, headers: { Authorization: "Bearer " + token } });
+      if (resetEditor) reset();
+      await load();
+    } catch {
+      setError("Could not save the task change. Please retry.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const rows = [...(tasks || [])].sort((a, b) => Number(a.is_completed) - Number(b.is_completed)
+    || (a.due_date || "9999").localeCompare(b.due_date || "9999"));
+  const due = rows.filter(t => !t.is_completed && t.due_date && t.due_date <= today).length;
   return (
-    <div className="p-6 rounded-[1.5rem] neu-raised border border-white/20 dark:border-slate-800/50 h-full flex flex-col transition-all duration-500">
-      <div className="flex items-center gap-3 mb-6 px-2">
-        <div className="p-2 rounded-xl neu-inset text-indigo-500 dark:text-cyan-400">
-          <LayoutList size={18} />
-        </div>
-        <h3 className="text-lg font-bold text-slate-800 dark:text-white uppercase tracking-tight">Task Queue</h3>
-      </div>
-
-      {/* OPTIMIZED COMPACT FORM: Maximized Text Area */}
-      <div className="mb-8 p-2 rounded-2xl neu-inset bg-[#f0f9f4] dark:bg-emerald-900/10 border border-emerald-100/50 dark:border-emerald-800/20">
-        <div className="flex flex-row items-center gap-2">
-          
-          {/* Title Input: Takes up maximum available space */}
-          <div className="flex-[3] min-w-0">
-            <input
-              type="text"
-              placeholder="Task title"
-              value={newTask.title}
-              onChange={(e) => setNewTask({ ...newTask, title: e.target.value })}
-              className="w-full px-4 py-2.5 bg-transparent border-none outline-none text-sm font-medium text-slate-700 dark:text-slate-200"
-            />
-          </div>
-          
-          {/* Date Input: Slimmed width */}
-          <div className="flex-none flex items-center gap-1.5 px-2 border-l border-emerald-200/50 dark:border-emerald-800/30">
-            <Calendar size={14} className="text-emerald-600/60" />
-            <input
-              type="date"
-              value={newTask.due_date}
-              onChange={(e) => setNewTask({ ...newTask, due_date: e.target.value })}
-              className="bg-transparent border-none outline-none text-[11px] text-slate-500 dark:text-slate-400 w-28"
-            />
-          </div>
-          
-          {/* Priority Select: Compact width */}
-          <div className="flex-none flex items-center gap-1.5 px-2 border-l border-emerald-200/50 dark:border-emerald-800/30">
-            <Flag size={14} className="text-emerald-600/60" />
-            <select
-              value={newTask.priority}
-              onChange={(e) => setNewTask({ ...newTask, priority: e.target.value })}
-              className="bg-transparent border-none outline-none text-[11px] font-bold uppercase tracking-tighter text-slate-500 dark:text-slate-400 cursor-pointer w-20"
-            >
-              <option value="high">High</option>
-              <option value="medium">Mid</option>
-              <option value="low">Low</option>
-            </select>
-          </div>
-
-          {/* Add Button: Minimized to icon-label hybrid */}
-          <button 
-            onClick={handleSave} 
-            className="btn-vivid h-10 px-4 rounded-xl flex items-center justify-center gap-1.5 shadow-lg transition-all flex-none shrink-0"
-          >
-            <Plus size={16} />
-            <span className="text-[10px] font-black">{editingId ? 'UPDATE' : 'ADD'}</span>
+    <section className="neu-raised p-5 space-y-4">
+      <h3 className="flex gap-2 items-center font-bold"><ListChecks size={20}/> Tasks & reminders
+        {due > 0 && <span className="ml-auto text-sm text-amber-700 dark:text-amber-300">{due} due or overdue</span>}
+      </h3>
+      <form onSubmit={event => {
+        event.preventDefault();
+        if (form.title.trim()) change(editId ? "put" : "post", editId, form, true);
+      }} className="space-y-2">
+        <input required maxLength={255} value={form.title} aria-label="Task title"
+          onChange={e => setForm({...form, title: e.target.value})} placeholder="Add a reminder"
+          className="p-3 border dark:border-slate-600 rounded-xl w-full text-sm bg-transparent"/>
+        <div className="flex flex-wrap gap-2 text-sm">
+          <input type="date" aria-label="Due date" value={form.due_date}
+            onChange={e => setForm({...form, due_date: e.target.value})}
+            className="border rounded-lg p-2 dark:border-slate-600 bg-transparent"/>
+          <select aria-label="Priority" className="rounded-lg border p-2 dark:border-slate-600 dark:bg-slate-800"
+            value={form.priority} onChange={e => setForm({...form, priority: e.target.value})}>
+            {["low", "medium", "high"].map(level => <option key={level} value={level}>{level} priority</option>)}
+          </select>
+          {editId && <button type="button" onClick={reset}>Cancel</button>}
+          <button disabled={busy || !form.title.trim()} className="ml-auto rounded-lg bg-indigo-600 text-white font-semibold px-4 py-2 disabled:opacity-60">
+            {editId ? "Save" : "Add"}
           </button>
         </div>
-      </div>
-
-      {/* Task List items remain optimized */}
-      <div className="flex-1 overflow-y-auto no-scrollbar pr-1 min-h-[250px]">
-        {loading ? (
-          <div className="flex items-center justify-center h-40 text-slate-400 gap-2">
-            <Plus className="animate-spin" /> <span>Syncing...</span>
+      </form>
+      {error && <p role="alert">{error} <button className="underline" onClick={load}>Reload</button></p>}
+      {tasks && !rows.length && <p className="text-sm text-slate-500">No tasks yet.</p>}
+      <ul className="max-h-60 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-700">
+        {rows.map(t => <li key={t.task_id} className="flex items-center gap-3 py-3">
+          <input type="checkbox" aria-label={"Complete " + t.title} checked={t.is_completed} disabled={busy}
+            onChange={e => change("put", t.task_id, { is_completed: e.target.checked })}
+            className="w-4 h-4 shrink-0 accent-indigo-600"/>
+          <div className="min-w-0 flex-1">
+            <p className={"break-words text-sm font-medium " + (t.is_completed ? "line-through opacity-60" : "")}>{t.title}</p>
+            <p className={"text-xs mt-1 capitalize " + (!t.is_completed && t.due_date && t.due_date <= today ?
+              "text-amber-700 dark:text-amber-300" : "text-slate-500 dark:text-slate-400")}>
+              {dueLabel(t, today)} · {t.priority}
+            </p>
           </div>
-        ) : (
-          <ul className="space-y-3">
-            {tasks.map((task) => (
-              <li key={task.task_id} className="group flex justify-between items-center p-4 rounded-2xl neu-raised dark:bg-white/[0.02] border border-white/10 transition-all hover:translate-x-1">
-                <div className="flex items-center gap-4">
-                  <div className={`w-1 h-8 rounded-full ${task.priority === 'high' ? 'bg-rose-500' : task.priority === 'medium' ? 'bg-amber-400' : 'bg-cyan-400'}`} />
-                  <div>
-                    <p className="font-bold text-slate-800 dark:text-slate-200 text-sm tracking-tight">{task.title}</p>
-                    <p className="text-[9px] font-black uppercase tracking-widest text-slate-400 mt-0.5">
-                      {task.priority} • {task.due_date ? task.due_date.split('T')[0] : 'No Date'}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                  <button onClick={() => handleEdit(task)} className="p-2 rounded-lg neu-raised text-blue-500"><Edit size={14} /></button>
-                  <button onClick={() => handleDelete(task.task_id)} className="p-2 rounded-lg neu-raised text-rose-500"><Trash2 size={14} /></button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
+          <button aria-label="Edit task" disabled={busy} onClick={() => {
+            setForm({title: t.title, priority: t.priority, due_date: t.due_date || ""});
+            setEditId(t.task_id);
+          }}><Pencil size={16}/></button>
+          <button disabled={busy} aria-label="Delete task" className="text-rose-500" onClick={() => {
+            if (window.confirm("Delete this task?")) change("delete", t.task_id, undefined, t.task_id === editId);
+          }}><Trash2 size={16}/></button>
+        </li>)}
+      </ul>
+    </section>
   );
-};
-
-export default HODToDoList;
+}

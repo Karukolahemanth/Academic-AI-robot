@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { UserCircle, Settings, LogOut, User } from "lucide-react"; // Updated icons
-import { useAuth } from "../App"; // Use context for user data & logout
+import { useAuth } from "../authContext";
 import { useNavigate } from "react-router-dom";
 
 const ProfileDropdown = ({ onOpenSettings, onViewProfile }) => {
