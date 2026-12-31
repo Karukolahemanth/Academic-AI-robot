@@ -70,8 +70,6 @@
 - **Student records** — Review department CGPA and attendance, filter the roster and print student reports.
 - **Tasks** — Track priorities, due dates, overdue reminders and completion.
 
-See the [Phase 3 dashboard guide](PHASE_3.md) for decision rules, reporting definitions, deployment considerations and test results.
-
 ### 👨‍🏫 Proctor Dashboard
 - **My Students** — Search and filter assigned students, edit contact details and manage tasks.
 - **Academic records** — Review subject results, midterms, lab marks, credits, attendance and achievements.
@@ -80,7 +78,7 @@ See the [Phase 3 dashboard guide](PHASE_3.md) for decision rules, reporting defi
 - **Reports** — Print an individual academic report for all semesters or one semester.
 - **Optional MySQL extension** — Display imported theory external marks and record private Proctor observations.
 
-See [Phase 4 setup and verification](PHASE_4.md) for the optional migration, assignment rules and reporting behavior.
+Back up the database before applying the [optional MySQL migration](backend/migrations/004_proctor.sql) for external marks and private observations.
 
 ### 🤖 Hardware Kiosk (Raspberry Pi)
 - Visitors register at the physical kiosk
@@ -116,7 +114,7 @@ Make sure the following are installed on your machine:
 
 ## 🚀 Quick Start with Docker
 
-This quick start uses development ports, HTTP, a backend source mount and automatic reload. Use the [production guide](PHASE_8.md) for a network deployment and real records. The diagram above shows development ports.
+This quick start uses development ports, HTTP, a backend source mount and automatic reload. See [production deployment](#production-deployment) before using real records.
 
 ### Step 1 — Clone the Repository
 
@@ -127,7 +125,7 @@ cd Academic-AI-robot
 
 ### Step 2 — Configure and start all services
 
-Copy [`.env.example`](.env.example) to `.env` alongside `docker-compose.yml`. Set the database credentials and a new random JWT signing key. Set staff enrollment and office values as described in [Phase 2 setup](PHASE_2.md). Keep all local `.env` files private. Existing database volumes retain their original credentials.
+Copy [`.env.example`](.env.example) to `.env` alongside `docker-compose.yml`. Set the database credentials and a new random JWT signing key. Configure [staff access and verification](#staff-access-and-verification). Keep all local `.env` files private. Existing database volumes retain their original credentials.
 
 ```bash
 docker compose up --build -d
@@ -181,11 +179,11 @@ docker restart academic_backend
 
 ## Staff access and verification
 
-There are no default login credentials. The department distributes distinct enrollment codes for HOD and Proctor staff. Read [Phase 2 setup and checks](PHASE_2.md) before enabling access. Assign the installed kiosk to one HOD staff ID. Visitors use the Pi only.
+There are no default login credentials. Set distinct `HOD_ENROLLMENT_CODE` and `PROCTOR_ENROLLMENT_CODE` values and distribute each privately to approved staff. Leave a code blank to close enrollment for that role. Set `HOD_DEPARTMENT` before enrolling the HOD, then set `KIOSK_HOD_ID` to the approved staff ID for the office. Recreate the backend after configuration changes. Visitors use the Pi only.
 
 ## Production deployment
 
-The [Phase 8 deployment and operations guide](PHASE_8.md) covers HTTPS certificates, backups, rollout, rollback and release checks. The [production overlay](compose.production.yaml) publishes only Nginx on port 443. Staff and the kiosk share the HTTPS origin. The API and MySQL stay on the Compose network.
+Back up the database and set `TLS_CERT_FILE` and `TLS_KEY_FILE` to absolute paths outside the checkout. Apply the [production overlay](compose.production.yaml) after `docker-compose.yml` to publish only Nginx on port 443. Staff and the kiosk share the HTTPS origin. The API and MySQL stay on the Compose network.
 
 Use `GET /health/live` for API liveness and `GET /health/ready` for database readiness. The [log summary](ops/summarize.py) counts slow requests, access denials and server errors without printing request content. Run `python -B -u integration/run.py --production` with Docker, Requests and cryptography to test the release on a temporary loopback port using synthetic records.
 
@@ -253,11 +251,11 @@ Parent and Student check-ins require a single-use verification token. Request an
 
 ## Integration checks
 
-See [Phase 7 setup and results](PHASE_7.md) for the isolated Docker workflow. The staff dashboard sends requests to `/api/` on its own origin. Nginx forwards these to the Compose backend. Vite development and preview servers forward them to `http://127.0.0.1:5000`. Configure the kiosk's `API_BASE_URL` separately.
+Run `python -B -u integration/run.py` with Docker and Requests for an isolated HTTP check. The staff dashboard sends requests to `/api/` on its own origin. Nginx forwards these to the Compose backend. Vite development and preview servers forward them to `http://127.0.0.1:5000`. Configure the kiosk's `API_BASE_URL` separately.
 
 ## 📟 Hardware Kiosk Integration
 
-The Raspberry Pi kiosk at the HOD office entrance offers check-in, a department guide, office availability and a voice or text assistant. Read the [Phase 5 implementation and verification report](PHASE_5.md), [Phase 6 assistant guide](PHASE_6.md) and [kiosk setup instructions](raspberry_pi_kiosk/README.md).
+The Raspberry Pi kiosk at the HOD office entrance offers check-in, a department guide, office availability and a voice or text assistant. See the [kiosk setup instructions](raspberry_pi_kiosk/README.md).
 
 1. Visitors select Parent, Student, Faculty, Alumni or Guest and enter their details using the touchscreen.
 2. Parents and students verify a registered mobile number before submitting a visit. A separate private assistant panel verifies access to academic results.
